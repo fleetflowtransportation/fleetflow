@@ -475,6 +475,12 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
               <span className="text-slate-500 font-medium">Requester:</span>
               <span className="font-bold text-slate-900">{booking.requesterName}</span>
             </div>
+            {booking.createdAt && (
+              <div className="flex justify-between items-start gap-2 text-xs pt-1 border-t border-slate-200">
+                <span className="text-slate-500 font-medium shrink-0">Booking Created:</span>
+                <span className="font-semibold text-slate-800 text-right">{new Date(booking.createdAt).toLocaleString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true })}</span>
+              </div>
+            )}
             {booking.department && (
               <div className="flex justify-between items-center text-xs">
                 <span className="text-slate-500 font-medium">Department:</span>
