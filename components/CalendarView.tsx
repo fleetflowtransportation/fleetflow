@@ -768,7 +768,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       }
     } catch (err: any) {
       console.warn('[CalendarView] Network exception:', err?.message);
-      fallbackToContextBookings(start, end);
+      if (isPublic) {
+        setServerBookings([]);
+        setPublicCalendarUsers([]);
+        setPublicCalendarVehicles([]);
+        setHasFetched(true);
+      } else {
+        fallbackToContextBookings(start, end);
+      }
     } finally {
       setLoading(false);
     }
@@ -777,6 +784,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   // 3. Realtime WebSocket Subscription with Leak-Free Cleanup
   useEffect(() => {
     fetchCalendarBookings();
+    if (isPublic) return;
 
     // Clean up any existing channel before setting up a new one
     if (realtimeChannelRef.current) {
@@ -805,7 +813,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         realtimeChannelRef.current = null;
       }
     };
-  }, [fetchCalendarBookings]);
+  }, [fetchCalendarBookings, isPublic]);
 
   // 4. Fetch Full Detail On-Demand (Google Drive URL, Passengers, Notes) only when clicked
   const handleSelectBooking = useCallback(async (bookingId: string) => {
