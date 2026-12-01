@@ -250,6 +250,16 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
       return;
     }
 
+    // Fail closed: never let the booking engine silently use demo/sample drivers.
+    if (formData.serviceType === 'Perlu Driver' && !freshUsers.some((u: any) =>
+      ['driver', 'pemandu'].includes(String(u.role || '').toLowerCase()) &&
+      String(u.status || 'active').toLowerCase() === 'active'
+    )) {
+      setIsSubmitting(false);
+      alert('No active drivers could be verified for this organization. Your booking was not submitted. Please contact Admin.');
+      return;
+    }
+
     const normalizedStops = normalizeStopsForSave(stops);
     const destinationDerived = deriveDestination(normalizedStops);
 
