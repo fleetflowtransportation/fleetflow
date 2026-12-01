@@ -56,8 +56,8 @@ Deno.serve(async (request: Request) => {
         .from("bookings")
         .select("id,status,date_time,finish_date_time,start_date,start_time,end_date,end_time,requester_name,driver_id,vehicle_id,service_type,calendar_color,stops")
         .eq("tenant_id", tenantId)
-        .gte("start_date", startDate)
         .lte("start_date", endDate)
+        .gte("end_date", startDate)
         .neq("status", "Cancelled")
         .order("date_time", { ascending: true }),
       supabase
@@ -88,6 +88,8 @@ Deno.serve(async (request: Request) => {
       dateTime: row.date_time || (row.start_date && row.start_time ? `${row.start_date}T${row.start_time}:00` : ""),
       finishDateTime: row.finish_date_time || (row.end_date && row.end_time ? `${row.end_date}T${row.end_time}:00` : undefined),
       requesterName: row.requester_name || "",
+      driverId: row.driver_id || null,
+      vehicleId: row.vehicle_id || null,
       driverName: row.driver_id ? usersById.get(String(row.driver_id)) || "Driver to be assigned" : "Driver to be assigned",
       vehicleName: row.vehicle_id ? vehiclesById.get(String(row.vehicle_id)) || "Vehicle to be assigned" : "Vehicle to be assigned",
       destination: safeDestination(row),
@@ -95,7 +97,11 @@ Deno.serve(async (request: Request) => {
       calendarColor: row.calendar_color || undefined,
     }));
 
-    return json({ bookings });
+    return json({
+      bookings,
+      users: (userResult.data || []).map((user: any) => ({ id: user.id, name: user.name || "", role: "driver" })),
+      vehicles: (vehicleResult.data || []).map((vehicle: any) => ({ id: vehicle.id, name: vehicle.name || "" })),
+    });
   } catch (error) {
     console.error("[public-calendar] unexpected error", error);
     return json({ error: "Unexpected error while loading the public calendar." }, 500);
