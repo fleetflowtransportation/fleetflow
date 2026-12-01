@@ -232,24 +232,22 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
         storageService.getUsers(),
         storageService.getVehicles(),
       ]);
-      if (b && b.length >= 0) {
-        freshBookings = b;
-        setBookings(b);
+      if (!Array.isArray(b) || !Array.isArray(s) || !Array.isArray(u) || !Array.isArray(v)) {
+        throw new Error('Live booking data could not be verified.');
       }
-      if (s && s.length >= 0) {
-        freshSchedules = s;
-        setDriverSchedules(s);
-      }
-      if (u && u.length > 0) {
-        freshUsers = u;
-        setUsers(u);
-      }
-      if (v && v.length > 0) {
-        freshVehicles = v;
-        setVehicles(v);
-      }
+      freshBookings = b;
+      freshSchedules = s;
+      freshUsers = u;
+      freshVehicles = v;
+      setBookings(b);
+      setDriverSchedules(s);
+      setUsers(u);
+      setVehicles(v);
     } catch (e) {
-      console.warn('[PublicBookingPage] Real-time fetch warning:', e);
+      console.error('[PublicBookingPage] Live schedule verification failed; submission blocked:', e);
+      setIsSubmitting(false);
+      alert('Unable to verify the latest booking, driver roster and vehicle data. Your booking was not submitted. Please refresh the page or contact Admin.');
+      return;
     }
 
     const normalizedStops = normalizeStopsForSave(stops);
