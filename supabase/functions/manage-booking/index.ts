@@ -200,41 +200,88 @@ Deno.serve(async (request: Request) => {
         warning_notes: input.warningNotes || null,
       };
 
-      // Enforce driver/vehicle availability on the server too; the browser-side booking engine is not a security boundary.
+      // The browser's assignment result is advisory only. Re-validate tenant, driver,
+      // vehicle, roster and conflicts here before accepting any anonymous submission.
       const proposedStart = bookingStart(dbRow);
       const proposedEnd = bookingEnd(dbRow);
-      if (!proposedStart || !proposedEnd || proposedEnd <= proposedStart) {
+      if (!proposedStart || !proposedEnd || proposedEnd <= proposedStart ||
+          !/^\\d{4}-\\d{2}-\\d{2}$/.test(String(dbRow.start_date || "")) ||
+          !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(String(dbRow.start_time || ""))) {
         return json({ error: "The booking date or time is invalid." }, 400);
       }
-      const { data: existingBookings, error: existingError } = await supabase
-        .from("bookings")
-        .select("id,status,date_time,finish_date_time,start_date,start_time,end_date,end_time,driver_id,vehicle_id")
-        .eq("tenant_id", tenantId);
-      if (existingError) return json({ error: "Unable to verify the driver and vehicle schedule." }, 500);
+
+      const { data: tenantRow, error: tenantError } = await supabase
+        .from("tenants").select("id,status").eq("id", tenantId).maybeSingle();
+      if (tenantError) return json({ error: "Unable to verify the organization." }, 500);
+      if (!tenantRow || String(tenantRow.status || "").toLowerCase() !== "active") {
+        return json({ error: "This organization is not currently accepting bookings." }, 403);
+      }
 
       const proposedDriverId = dbRow.driver_id ? String(dbRow.driver_id) : "";
       const proposedVehicleId = dbRow.vehicle_id ? String(dbRow.vehicle_id) : "";
+      const bookingDate = String(dbRow.start_date || dateTime.slice(0, 10));
 
-      // Server-side roster gate: chauffeur bookings must be assigned to a driver rostered on the requested date.
       if (dbRow.service_type === "Perlu Driver") {
-        const bookingDate = String(dbRow.start_date || dateTime.slice(0, 10));
+        // Roster schema has both legacy and current date fields in production.
         const { data: rosterRows, error: rosterError } = await supabase
           .from("driver_schedules")
-          .select("driver_id,shift_date")
+          .select("driver_id,shift_date,date,start_time,end_time,mula,tamat,status")
           .eq("tenant_id", tenantId)
-          .eq("shift_date", bookingDate);
+          .or(`shift_date.eq.${bookingDate},date.eq.${bookingDate}`);
         if (rosterError) {
           console.error("[manage-booking] roster verification failed", rosterError);
           return json({ error: "Unable to verify the driver roster. Please contact Admin for assistance." }, 500);
         }
-        const rosteredDriverIds = (rosterRows || []).map((r: Record<string, any>) => String(r.driver_id || ""));
+        const rosteredDriverIds = [...new Set((rosterRows || [])
+          .filter((r: Record<string, any>) => !["off", "day off", "leave", "inactive"].includes(String(r.status || "").toLowerCase()))
+          .map((r: Record<string, any>) => String(r.driver_id || "").trim())
+          .filter(Boolean))];
         if (rosteredDriverIds.length === 0) {
           return json({ error: "Booking cannot be accepted because the driver roster for this date has not been set. Please contact Admin for assistance and submit your booking again after the roster is available." }, 409);
         }
         if (!proposedDriverId || !rosteredDriverIds.includes(proposedDriverId)) {
           return json({ error: "This booking can only be assigned to a driver rostered for the selected date. Please refresh the booking form and contact Admin if you need help." }, 409);
         }
+
+        const { data: driverRow, error: driverError } = await supabase
+          .from("fleet_users").select("id")
+          .eq("id", proposedDriverId).eq("tenant_id", tenantId)
+          .eq("role", "driver").ilike("status", "active").maybeSingle();
+        if (driverError) return json({ error: "Unable to verify the selected driver." }, 500);
+        if (!driverRow) return json({ error: "The selected driver is no longer active in this organization. Please refresh and try again." }, 409);
       }
+
+      if (dbRow.service_type === "Self-Drive" && !proposedVehicleId) {
+        return json({ error: "Please select an eligible self-drive vehicle." }, 400);
+      }
+      if (proposedVehicleId) {
+        const { data: vehicleRow, error: vehicleError } = await supabase
+          .from("vehicles")
+          .select("id,vehicle_status,status,allow_self_drive,specifications")
+          .eq("id", proposedVehicleId).eq("tenant_id", tenantId).maybeSingle();
+        if (vehicleError) return json({ error: "Unable to verify the selected vehicle." }, 500);
+        if (!vehicleRow) return json({ error: "The selected vehicle is not available in this organization." }, 409);
+
+        const vehicleStatus = String(vehicleRow.vehicle_status || vehicleRow.status || "active").toLowerCase();
+        if (!["active", "available"].includes(vehicleStatus)) {
+          return json({ error: "The selected vehicle is not currently available for booking." }, 409);
+        }
+        if (dbRow.service_type === "Self-Drive") {
+          let metadata: Record<string, any> = {};
+          if (typeof vehicleRow.specifications === "string" && vehicleRow.specifications.startsWith("{")) {
+            try { metadata = JSON.parse(vehicleRow.specifications); } catch { metadata = {}; }
+          }
+          const selfDriveAllowed = vehicleRow.allow_self_drive === true ||
+            (vehicleRow.allow_self_drive == null && metadata.allowSelfDrive === true);
+          if (!selfDriveAllowed) return json({ error: "The selected vehicle is not enabled for self-drive." }, 409);
+        }
+      }
+
+      const { data: existingBookings, error: existingError } = await supabase
+        .from("bookings")
+        .select("id,status,date_time,finish_date_time,start_date,start_time,end_date,end_time,driver_id,vehicle_id")
+        .eq("tenant_id", tenantId);
+      if (existingError) return json({ error: "Unable to verify the driver and vehicle schedule." }, 500);
 
       const overlap = (existingBookings || []).some((existing: Record<string, any>) => {
         if (["Cancelled", "Completed", "Conflict"].includes(String(existing.status || ""))) return false;
