@@ -63,13 +63,11 @@ Deno.serve(async (request: Request) => {
       supabase
         .from("fleet_users")
         .select("id,name")
-        .eq("tenant_id", tenantId)
-        .eq("status", "active"),
+        .eq("tenant_id", tenantId),
       supabase
         .from("vehicles")
         .select("id,name")
-        .eq("tenant_id", tenantId)
-        .eq("vehicle_status", "Active"),
+        .eq("tenant_id", tenantId),
     ]);
 
     if (bookingResult.error || userResult.error || vehicleResult.error) {
