@@ -205,8 +205,8 @@ Deno.serve(async (request: Request) => {
       const proposedStart = bookingStart(dbRow);
       const proposedEnd = bookingEnd(dbRow);
       if (!proposedStart || !proposedEnd || proposedEnd <= proposedStart ||
-          !/^\\d{4}-\\d{2}-\\d{2}$/.test(String(dbRow.start_date || "")) ||
-          !/^([01]\\d|2[0-3]):[0-5]\\d$/.test(String(dbRow.start_time || ""))) {
+          !/^\d{4}-\d{2}-\d{2}$/.test(String(dbRow.start_date || "")) ||
+          !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(dbRow.start_time || ""))) {
         return json({ error: "The booking date or time is invalid." }, 400);
       }
 
