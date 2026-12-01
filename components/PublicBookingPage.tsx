@@ -87,42 +87,23 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
     const resolvedTenantId = (!tenantId || tenantId === 'yayasan-chow-kit-demo' || tenantId === 'yayasan-chow-kit') ? 'yck' : tenantId;
     storageService.setTenantId(resolvedTenantId);
     
-    // Load the public-safe directory via Edge Function; never fetch full tenant/user/vehicle rows here.
-    supabase.functions.invoke('public-booking-data', { body: { tenantId: resolvedTenantId } })
-      .then(({ data, error }) => {
-        if (error || !data) throw error || new Error('Public booking data unavailable');
-        const safeTenant = {
-          id: data.tenant.id,
-          name: data.tenant.name,
-          companyName: data.tenant.name,
-          status: data.tenant.status,
-          logoUrl: data.tenant.logoUrl,
-          phone: data.tenant.phone,
-          email: data.tenant.email,
-          address: data.tenant.address,
-          postcode: data.tenant.postcode,
-          city: data.tenant.city,
-          state: data.tenant.state,
-          website: data.tenant.website,
-          operatingHours: data.tenant.operatingHours,
-        } as Tenant;
-        setTenant(safeTenant);
-        setVehicles(data.vehicles || []);
-        setUsers(data.users || []);
-        // No bookings or schedules are loaded in this directory request.
-        setBookings([]);
-        setDriverSchedules([]);
-        setLoading(false);
-      })
-      .catch(err => {
-        console.error('[PublicBooking] Public directory endpoint failed:', err);
-        setTenant(null);
-        setVehicles([]);
-        setUsers([]);
-        setBookings([]);
-        setDriverSchedules([]);
-        setLoading(false);
-      });
+    Promise.all([
+      storageService.getTenant(resolvedTenantId),
+      storageService.getVehicles(),
+      storageService.getUsers(),
+      storageService.getBookings(),
+      storageService.getDriverSchedules()
+    ]).then(([t, v, u, b, s]) => {
+      setTenant(t);
+      setVehicles(v);
+      setUsers(u);
+      setBookings(b);
+      setDriverSchedules(s);
+      setLoading(false);
+    }).catch(err => {
+      console.error('[PublicBooking] Failed to load tenant data:', err);
+      setLoading(false);
+    });
   }, [tenantId]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
