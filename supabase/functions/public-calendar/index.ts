@@ -51,7 +51,7 @@ Deno.serve(async (request: Request) => {
 
     // The tenant identifier is a selector, not an authorization secret. This
     // endpoint intentionally exposes only the approved public calendar allowlist.
-    const [bookingResult, userResult, vehicleResult] = await Promise.all([
+    const [bookingResult, vehicleResult] = await Promise.all([
       supabase
         .from("bookings")
         .select("id,status,date_time,finish_date_time,start_date,start_time,end_date,end_time,requester_name,driver_id,vehicle_id,service_type,calendar_color,stops")
@@ -61,21 +61,25 @@ Deno.serve(async (request: Request) => {
         .neq("status", "Cancelled")
         .order("date_time", { ascending: true }),
       supabase
-        .from("fleet_users")
-        .select("id,name")
-        .eq("tenant_id", tenantId),
-      supabase
         .from("vehicles")
         .select("id,name")
         .eq("tenant_id", tenantId),
     ]);
 
-    if (bookingResult.error || userResult.error || vehicleResult.error) {
+    if (bookingResult.error || vehicleResult.error) {
       console.error("[public-calendar] data lookup failed", {
         bookings: bookingResult.error?.message,
-        users: userResult.error?.message,
         vehicles: vehicleResult.error?.message,
       });
+      return json({ error: "Unable to load the public calendar. Please try again." }, 503);
+    }
+
+    const driverIds = [...new Set((bookingResult.data || []).map((row: any) => row.driver_id).filter(Boolean).map(String))];
+    const userResult = driverIds.length
+      ? await supabase.from("fleet_users").select("id,name").eq("tenant_id", tenantId).in("id", driverIds)
+      : { data: [], error: null };
+    if (userResult.error) {
+      console.error("[public-calendar] driver lookup failed", userResult.error.message);
       return json({ error: "Unable to load the public calendar. Please try again." }, 503);
     }
 
@@ -90,8 +94,6 @@ Deno.serve(async (request: Request) => {
       requesterName: row.requester_name || "",
       driverId: row.driver_id || null,
       vehicleId: row.vehicle_id || null,
-      driverName: row.driver_id ? usersById.get(String(row.driver_id)) || "Driver to be assigned" : "Driver to be assigned",
-      vehicleName: row.vehicle_id ? vehiclesById.get(String(row.vehicle_id)) || "Vehicle to be assigned" : "Vehicle to be assigned",
       destination: safeDestination(row),
       serviceType: row.service_type || "Perlu Driver",
       calendarColor: row.calendar_color || undefined,
