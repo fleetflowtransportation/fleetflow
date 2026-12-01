@@ -57,7 +57,7 @@ Deno.serve(async (request: Request) => {
         .select("id,name,role,status")
         .eq("tenant_id", tenantId)
         .eq("role", "driver")
-        .eq("status", "active"),
+        .ilike("status", "active"),
     ]);
 
     if (tenantResult.error || vehicleResult.error || driverResult.error) {
@@ -108,9 +108,9 @@ Deno.serve(async (request: Request) => {
           .neq("status", "Cancelled")
           .order("date_time", { ascending: true }),
         supabase.from("driver_schedules")
-          .select("id,date,driver_id,mula,tamat,start_time,end_time")
+          .select("id,date,shift_date,driver_id,mula,tamat,start_time,end_time")
           .eq("tenant_id", tenantId)
-          .eq("date", requestedDate),
+          .or(`date.eq.${requestedDate},shift_date.eq.${requestedDate}`),
       ]);
 
       if (bookingResult.error || scheduleResult.error) {
@@ -135,7 +135,7 @@ Deno.serve(async (request: Request) => {
       }));
       payload.driverSchedules = (scheduleResult.data || []).map((row: any) => ({
         id: row.id,
-        Date: row.date,
+        Date: row.date || row.shift_date,
         DriverId: row.driver_id,
         Mula: row.mula || row.start_time || "09:00",
         Tamat: row.tamat || row.end_time || "17:00",
