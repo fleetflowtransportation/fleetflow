@@ -99,10 +99,6 @@ Deno.serve(async (request: Request) => {
     if (requestedDate) {
       const start = `${requestedDate}T00:00:00`;
       const end = `${requestedDate}T23:59:59`;
-      const nextDate = new Date(`${requestedDate}T00:00:00Z`);
-      nextDate.setUTCDate(nextDate.getUTCDate() + 1);
-      const next = nextDate.toISOString().slice(0, 10);
-
       const [bookingResult, scheduleResult] = await Promise.all([
         supabase.from("bookings")
           .select("id,status,date_time,finish_date_time,requester_name,driver_id,vehicle_id,service_type,calendar_event_title,calendar_color")
