@@ -533,7 +533,7 @@ const DriverDashboard: React.FC<DriverDashboardProps> = ({ driver }) => {
               {Object.keys(fleetParkingLocationMap).length > 0 && (
                 <div className="driver-panel driver-parking-compact">
                   <div className="driver-panel-heading"><div><p className="driver-eyebrow">VEHICLE HANDOVER</p><h3>Parking Locations</h3></div><span aria-hidden="true">📍</span></div>
-                  {Object.entries(fleetParkingLocationMap).map(([vehicleId, parking]) => {
+                  {(Object.entries(fleetParkingLocationMap) as [string, { location: string; date: string }][]).map(([vehicleId, parking]) => {
                     const vehicle = vehicles.find(v => v.id === vehicleId);
                     if (!vehicle) return null;
                     return <div key={vehicleId} className="driver-parking-row"><strong>{vehicle.name} <small>{vehicle.plateNumber}</small></strong><span>{parking.location}</span><time>{parseAsLocal(parking.date).toLocaleString('en-MY', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time></div>;
