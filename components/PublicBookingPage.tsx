@@ -293,6 +293,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
       vehicles: freshVehicles,
       lastDriverAssignedId: null,
     });
+    let confirmedResult = result;
 
     if (result.status === 'Conflict') {
       setSubmitResult(confirmedResult);
@@ -347,7 +348,6 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
     };
 
     // Save the booking first so the secure management endpoint can verify it exists.
-    let confirmedResult = result;
     try {
       const { data: linkData, error: linkError } = await getSupabase().functions.invoke('manage-booking', {
         body: { action: 'create', tenantId, booking: newBooking },
