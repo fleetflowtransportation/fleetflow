@@ -316,7 +316,16 @@ Deno.serve(async (request: Request) => {
           a.dayBookingCount - b.dayBookingCount ||
           String(a.driver.name || "").localeCompare(String(b.driver.name || ""))
         );
-        const chosen = candidates[0];
+        // Keep the currently deployed public form's selected driver when it is still
+        // valid. The production frontend is not yet updated to consume server reassignment,
+        // so never silently save a different driver than the one it will display.
+        const requestedCandidate = proposedDriverId
+          ? candidates.find((candidate: Record<string, any>) => String(candidate.driver.id) === proposedDriverId)
+          : null;
+        if (proposedDriverId && !requestedCandidate) {
+          return json({ error: "The selected driver is no longer available for this time. Please refresh the booking form and try again." }, 409);
+        }
+        const chosen = requestedCandidate || candidates[0];
         proposedDriverId = String(chosen.driver.id);
         dbRow.driver_id = proposedDriverId;
         dbRow.status = "Confirmed";
