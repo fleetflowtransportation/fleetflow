@@ -217,12 +217,12 @@ Deno.serve(async (request: Request) => {
         return json({ error: "This organization is not currently accepting bookings." }, 403);
       }
 
-      const proposedDriverId = dbRow.driver_id ? String(dbRow.driver_id) : "";
+      let proposedDriverId = dbRow.driver_id ? String(dbRow.driver_id) : "";
       const proposedVehicleId = dbRow.vehicle_id ? String(dbRow.vehicle_id) : "";
       const bookingDate = String(dbRow.start_date || dateTime.slice(0, 10));
 
       if (dbRow.service_type === "Perlu Driver") {
-        // Roster schema has both legacy and current date fields in production.
+        // The server, not the anonymous browser, selects the final driver from the published roster.
         const { data: rosterRows, error: rosterError } = await supabase
           .from("driver_schedules")
           .select("driver_id,shift_date,date,start_time,end_time,mula,tamat,status")
@@ -232,25 +232,105 @@ Deno.serve(async (request: Request) => {
           console.error("[manage-booking] roster verification failed", rosterError);
           return json({ error: "Unable to verify the driver roster. Please contact Admin for assistance." }, 500);
         }
-        const rosteredDriverIds = [...new Set((rosterRows || [])
-          .filter((r: Record<string, any>) => !["off", "day off", "leave", "inactive"].includes(String(r.status || "").toLowerCase()))
-          .map((r: Record<string, any>) => String(r.driver_id || "").trim())
-          .filter(Boolean))];
+
+        const workingRows = (rosterRows || []).filter((r: Record<string, any>) =>
+          r.driver_id && !["off", "day off", "leave", "inactive"].includes(String(r.status || "").toLowerCase())
+        );
+        const rosteredDriverIds = [...new Set(workingRows.map((r: Record<string, any>) => String(r.driver_id).trim()).filter(Boolean))];
         if (rosteredDriverIds.length === 0) {
           return json({ error: "Booking cannot be accepted because the driver roster for this date has not been set. Please contact Admin for assistance and submit your booking again after the roster is available." }, 409);
         }
-        if (!proposedDriverId || !rosteredDriverIds.includes(proposedDriverId)) {
-          return json({ error: "This booking can only be assigned to a driver rostered for the selected date. Please refresh the booking form and contact Admin if you need help." }, 409);
+
+        const { data: driverRows, error: driverError } = await supabase
+          .from("fleet_users")
+          .select("id,name,role,status")
+          .eq("tenant_id", tenantId)
+          .eq("role", "driver")
+          .ilike("status", "active")
+          .in("id", rosteredDriverIds);
+        if (driverError) {
+          console.error("[manage-booking] active driver lookup failed", driverError);
+          return json({ error: "Unable to verify the active driver roster." }, 500);
         }
 
-        const { data: driverRow, error: driverError } = await supabase
-          .from("fleet_users").select("id")
-          .eq("id", proposedDriverId).eq("tenant_id", tenantId)
-          .eq("role", "driver").ilike("status", "active").maybeSingle();
-        if (driverError) return json({ error: "Unable to verify the selected driver." }, 500);
-        if (!driverRow) return json({ error: "The selected driver is no longer active in this organization. Please refresh and try again." }, 409);
-      }
+        const { data: existingBookings, error: existingError } = await supabase
+          .from("bookings")
+          .select("id,status,date_time,finish_date_time,start_date,start_time,end_date,end_time,driver_id,vehicle_id")
+          .eq("tenant_id", tenantId);
+        if (existingError) return json({ error: "Unable to verify the driver and vehicle schedule." }, 500);
 
+        const toMinutes = (value: unknown, fallback: string) => {
+          const raw = String(value || fallback).slice(0, 5);
+          if (!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(raw)) return Number(fallback.slice(0, 2)) * 60 + Number(fallback.slice(3, 5));
+          const [hours, minutes] = raw.split(":").map(Number);
+          return hours * 60 + minutes;
+        };
+        const dayOffset = (date: string) => {
+          const [year, month, day] = date.split("-").map(Number);
+          const target = Date.UTC(year, month - 1, day);
+          const baseParts = bookingDate.split("-").map(Number);
+          return Math.round((target - Date.UTC(baseParts[0], baseParts[1] - 1, baseParts[2])) / 86400000);
+        };
+        const startMinute = toMinutes(dbRow.start_time, "09:00");
+        const endMinute = dayOffset(String(dbRow.end_date || bookingDate)) * 1440 + toMinutes(dbRow.end_time, "17:00");
+        const activeBookings = (existingBookings || []).filter((existing: Record<string, any>) =>
+          !["Cancelled", "Completed", "Conflict"].includes(String(existing.status || ""))
+          && existing.id !== bookingId
+        );
+
+        const candidates = (driverRows || []).flatMap((driver: Record<string, any>) => {
+          const shifts = workingRows.filter((r: Record<string, any>) => String(r.driver_id) === String(driver.id));
+          const viableShifts = shifts.map((shift: Record<string, any>) => {
+            const shiftStart = toMinutes(shift.start_time || shift.mula, "09:00");
+            let shiftEnd = toMinutes(shift.end_time || shift.tamat, "17:00");
+            if (shiftEnd <= shiftStart) shiftEnd += 1440;
+            const overtimeMinutes = Math.max(0, shiftStart - startMinute) + Math.max(0, endMinute - shiftEnd);
+            const hasConflict = activeBookings.some((existing: Record<string, any>) => {
+              if (String(existing.driver_id || "") !== String(driver.id)) return false;
+              const existingStart = bookingStart(existing);
+              const existingEnd = bookingEnd(existing);
+              return Boolean(existingStart && existingEnd && proposedStart < existingEnd && existingStart < proposedEnd);
+            });
+            const dayBookingCount = activeBookings.filter((existing: Record<string, any>) => {
+              if (String(existing.driver_id || "") !== String(driver.id)) return false;
+              const existingStart = bookingStart(existing);
+              if (!existingStart) return false;
+              const localDate = new Date(existingStart.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+              return localDate === bookingDate;
+            }).length;
+            return { shift, overtimeMinutes, hasConflict, dayBookingCount };
+          }).filter((item: Record<string, any>) => !item.hasConflict);
+          if (!viableShifts.length) return [];
+          viableShifts.sort((a: Record<string, any>, b: Record<string, any>) =>
+            a.overtimeMinutes - b.overtimeMinutes || a.dayBookingCount - b.dayBookingCount
+          );
+          return [{ driver, ...viableShifts[0] }];
+        });
+
+        if (candidates.length === 0) {
+          return json({ error: "All active drivers rostered for this date have conflicting bookings during the requested time. Please contact Admin for assistance." }, 409);
+        }
+
+        candidates.sort((a: Record<string, any>, b: Record<string, any>) =>
+          a.overtimeMinutes - b.overtimeMinutes ||
+          a.dayBookingCount - b.dayBookingCount ||
+          String(a.driver.name || "").localeCompare(String(b.driver.name || ""))
+        );
+        const chosen = candidates[0];
+        proposedDriverId = String(chosen.driver.id);
+        dbRow.driver_id = proposedDriverId;
+        dbRow.status = "Confirmed";
+        const departmentLabel = dbRow.department ? ` (${dbRow.department})` : "";
+        dbRow.calendar_event_title = `(${chosen.driver.name}) ${requesterName}${departmentLabel} → ${destination}`;
+        dbRow.is_pre_working_hour = startMinute < toMinutes(chosen.shift.start_time || chosen.shift.mula, "09:00");
+        if (chosen.overtimeMinutes > 0) {
+          dbRow.warning_notes = `Overtime assignment: approximately ${chosen.overtimeMinutes} minutes outside the rostered shift.`;
+          dbRow.admin_notes = `CONFIRMED (OVERTIME): Server-assigned to ${chosen.driver.name} by minimum overtime, then daily booking count.`;
+        } else {
+          dbRow.warning_notes = null;
+          dbRow.admin_notes = `CONFIRMED: Server-assigned to ${chosen.driver.name} by minimum overtime, then daily booking count.`;
+        }
+      }
       if (dbRow.service_type === "Self-Drive" && !proposedVehicleId) {
         return json({ error: "Please select an eligible self-drive vehicle." }, 400);
       }
