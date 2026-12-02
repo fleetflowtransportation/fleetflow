@@ -357,6 +357,19 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
         throw new Error(linkData?.error || linkError?.message || 'Unable to save the booking and create its secure management link.');
       }
 
+      // Use the server-confirmed assignment, never the browser's advisory driver choice.
+      const serverBooking = linkData.booking;
+      if (serverBooking) {
+        newBooking.driverId = serverBooking.driverId || undefined;
+        newBooking.vehicleId = serverBooking.vehicleId || undefined;
+        newBooking.status = serverBooking.status || newBooking.status;
+        newBooking.calendarEventTitle = serverBooking.calendarEventTitle || newBooking.calendarEventTitle;
+        newBooking.calendarColor = serverBooking.calendarColor || newBooking.calendarColor;
+        newBooking.adminNotes = serverBooking.adminNotes || newBooking.adminNotes;
+        newBooking.warningNotes = serverBooking.warningNotes || newBooking.warningNotes;
+        newBooking.isPreWorkingHour = serverBooking.isPreWorkingHour === true;
+      }
+
       // Use the public custom domain, not a Vercel preview URL protected by Vercel SSO.
       const publicAppUrl = (import.meta.env.VITE_PUBLIC_APP_URL || 'https://armadaflow.vercel.app').replace(/\/$/, '');
       const manageBookingUrl = new URL(publicAppUrl);
