@@ -261,7 +261,7 @@ Deno.serve(async (request: Request) => {
 
         const toMinutes = (value: unknown, fallback: string) => {
           const raw = String(value || fallback).slice(0, 5);
-          if (!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(raw)) return Number(fallback.slice(0, 2)) * 60 + Number(fallback.slice(3, 5));
+          if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) return Number(fallback.slice(0, 2)) * 60 + Number(fallback.slice(3, 5));
           const [hours, minutes] = raw.split(":").map(Number);
           return hours * 60 + minutes;
         };
