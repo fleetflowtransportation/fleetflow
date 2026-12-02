@@ -379,30 +379,23 @@ Deno.serve(async (request: Request) => {
         return json({ error: "The selected driver or vehicle is no longer available for that time. Please refresh the booking form and try another slot." }, 409);
       }
 
-      const { data: created, error: createError } = await supabase
-        .from("bookings")
-        .insert(dbRow)
-        .select("*")
-        .single();
-      if (createError || !created) {
-        console.error("[manage-booking] booking insert failed", createError);
-        return json({ error: "Unable to save the booking. Please try again." }, 500);
-      }
-
       const token = randomToken();
       const tokenHash = await hashToken(token);
-      const { error: tokenError } = await supabase.from("booking_manage_tokens").insert({
-        booking_id: bookingId,
-        tenant_id: tenantId,
-        token_hash: tokenHash,
-      });
-      if (tokenError) {
-        await supabase.from("bookings").delete().eq("id", bookingId).eq("tenant_id", tenantId);
-        console.error("[manage-booking] token insert failed", tokenError);
-        return json({ error: "Unable to create a secure management link. The booking was not retained; please try again." }, 500);
+      const { data: atomicResult, error: atomicError } = await supabase.rpc(
+        "create_public_booking_atomic",
+        { p_booking: dbRow, p_token_hash: tokenHash }
+      );
+      if (atomicError) {
+        console.error("[manage-booking] atomic booking transaction failed", atomicError);
+        return json({ error: "Unable to securely save the booking. Please try again." }, 500);
+      }
+      if (!atomicResult?.ok) {
+        return json({
+          error: atomicResult?.error || "The booking could not be accepted. Please refresh and try again."
+        }, Number(atomicResult?.status) || 409);
       }
 
-      return json({ token, booking: toPublicBooking(created) });
+      return json({ token, booking: toPublicBooking(atomicResult.booking) });
     }
 
     // There is deliberately no public "issue token for existing booking" action.
