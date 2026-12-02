@@ -295,7 +295,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
     });
 
     if (result.status === 'Conflict') {
-      setSubmitResult(result);
+      setSubmitResult(confirmedResult);
       setIsSubmitting(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -347,6 +347,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
     };
 
     // Save the booking first so the secure management endpoint can verify it exists.
+    let confirmedResult = result;
     try {
       const { data: linkData, error: linkError } = await getSupabase().functions.invoke('manage-booking', {
         body: { action: 'create', tenantId, booking: newBooking },
@@ -368,6 +369,14 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
         newBooking.adminNotes = serverBooking.adminNotes || newBooking.adminNotes;
         newBooking.warningNotes = serverBooking.warningNotes || newBooking.warningNotes;
         newBooking.isPreWorkingHour = serverBooking.isPreWorkingHour === true;
+        confirmedResult = {
+          ...result,
+          status: serverBooking.status || result.status,
+          driverId: serverBooking.driverId || null,
+          vehicleId: serverBooking.vehicleId || null,
+          calendarEventTitle: serverBooking.calendarEventTitle || result.calendarEventTitle,
+          calendarColor: serverBooking.calendarColor || result.calendarColor,
+        };
       }
 
       // Use the public custom domain, not a Vercel preview URL protected by Vercel SSO.
