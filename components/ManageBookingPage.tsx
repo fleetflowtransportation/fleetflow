@@ -14,6 +14,7 @@ interface ManageBookingPageProps {
 interface ManageResponse {
   booking?: Booking;
   canManage?: boolean;
+  accessMode?: 'full_access' | 'read_only';
   error?: string;
 }
 
@@ -39,6 +40,7 @@ export const ManageBookingPage: React.FC<ManageBookingPageProps> = ({ tenantId, 
   const [pickupTime, setPickupTime] = useState('');
   const [returnTime, setReturnTime] = useState('');
   const [canManage, setCanManage] = useState(false);
+  const [accessMode, setAccessMode] = useState<'full_access' | 'read_only' | 'expired'>('expired');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -84,9 +86,11 @@ export const ManageBookingPage: React.FC<ManageBookingPageProps> = ({ tenantId, 
         address: stop.address || '',
       })));
       setCanManage(Boolean(data.canManage));
+      setAccessMode(data.accessMode || (data.canManage ? 'full_access' : 'read_only'));
     } catch (error: any) {
       setBooking(null);
       setCanManage(false);
+      setAccessMode('expired');
       setErrorMessage(error?.message || 'This management link is invalid or no longer available.');
     } finally {
       setLoading(false);
@@ -94,6 +98,27 @@ export const ManageBookingPage: React.FC<ManageBookingPageProps> = ({ tenantId, 
   }, [invoke]);
 
   useEffect(() => { void loadBooking(); }, [loadBooking]);
+
+  // Refresh access mode while open: full access changes at pickup, then expires at return.
+  useEffect(() => {
+    if (!booking) return;
+    const intervalId = window.setInterval(async () => {
+      try {
+        const data = await invoke({ action: 'get' });
+        if (!data.booking) return;
+        setBooking(data.booking);
+        setCanManage(Boolean(data.canManage));
+        setAccessMode(data.accessMode || (data.canManage ? 'full_access' : 'read_only'));
+      } catch (error: any) {
+        setBooking(null);
+        setParkingInfo(null);
+        setCanManage(false);
+        setAccessMode('expired');
+        setErrorMessage(error?.message || 'This booking link has expired or is no longer available.');
+      }
+    }, 15000);
+    return () => window.clearInterval(intervalId);
+  }, [booking?.id, invoke]);
 
   const routePreview = useMemo(
     () => stops.map(stop => (stop.name || '').trim() || stop.address.trim()).filter(Boolean).join(' → '),
@@ -284,6 +309,11 @@ export const ManageBookingPage: React.FC<ManageBookingPageProps> = ({ tenantId, 
               </div>
             </section>
 
+            {accessMode === 'read_only' && <section className="rounded-2xl border border-sky-200 bg-sky-50 p-5 shadow-sm sm:p-6">
+              <h2 className="font-extrabold text-sky-900">Booking in progress — Read-Only Access</h2>
+              <p className="mt-1 text-sm text-sky-800">Your booking has started. You can view the booking details and the latest recorded vehicle parking location until the scheduled return time. Changes and cancellation are no longer available through this link.</p>
+            </section>}
+
             {parkingInfo && <section className="rounded-2xl border border-teal-200 bg-teal-50 p-5 shadow-sm sm:p-6">
               <div className="flex items-start gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-teal-100 text-teal-700 text-xl">📍</div>
@@ -397,8 +427,8 @@ export const ManageBookingPage: React.FC<ManageBookingPageProps> = ({ tenantId, 
               </>
             ) : (
               <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6">
-                <h2 className="font-extrabold text-amber-900">Management is no longer available</h2>
-                <p className="mt-1 text-sm text-amber-800">This booking can no longer be edited or cancelled through this link.</p>
+                <h2 className="font-extrabold text-amber-900">Read-only access</h2>
+                <p className="mt-1 text-sm text-amber-800">This booking has started. You can view its details and available vehicle parking information until the scheduled return time. Editing and cancellation are disabled.</p>
               </div>
             )}
           </div>
