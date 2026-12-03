@@ -434,7 +434,17 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
           );
           if (calEventId) {
             newBooking.calendarEventId = calEventId;
-            await storageService.updateBooking({ id: newBooking.id, calendarEventId: calEventId });
+            const { error: calendarLinkError, data: calendarLinkData } = await getSupabase().functions.invoke('manage-booking', {
+              body: {
+                action: 'attach_calendar_event',
+                tenantId: resolvedTenantId,
+                token: linkData.token,
+                calendarEventId: calEventId,
+              },
+            });
+            if (calendarLinkError || calendarLinkData?.error) {
+              console.warn('[PublicBooking] Calendar event was created but its ID could not be attached securely:', calendarLinkError || calendarLinkData);
+            }
           }
         } catch (err) {
           console.warn('[Google Calendar] Failed to create event:', err);
