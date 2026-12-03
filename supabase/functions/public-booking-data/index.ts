@@ -102,29 +102,44 @@ Deno.serve(async (request: Request) => {
     if (requestedDate) {
       const start = `${requestedDate}T00:00:00`;
       const end = `${requestedDate}T23:59:59`;
-      const [bookingResult, scheduleResult] = await Promise.all([
+      const [overlapBookingResult, legacyBookingResult, scheduleResult] = await Promise.all([
         supabase.from("bookings")
-          .select("id,status,date_time,finish_date_time,requester_name,driver_id,vehicle_id,service_type,calendar_event_title,calendar_color")
+          .select("id,status,date_time,finish_date_time,start_date,start_time,end_date,end_time,requester_name,driver_id,vehicle_id,service_type,calendar_event_title,calendar_color")
           .eq("tenant_id", tenantId)
-          .gte("date_time", start)
-          .lte("date_time", end)
+          .lte("start_date", requestedDate)
+          .gte("end_date", requestedDate)
           .neq("status", "Cancelled")
           .order("date_time", { ascending: true }),
+        supabase.from("bookings")
+          .select("id,status,date_time,finish_date_time,start_date,start_time,end_date,end_time,requester_name,driver_id,vehicle_id,service_type,calendar_event_title,calendar_color")
+          .eq("tenant_id", tenantId)
+          .or("start_date.is.null,end_date.is.null")
+          .gte("date_time", start)
+          .lte("date_time", end)
+          .neq("status", "Cancelled"),
         supabase.from("driver_schedules")
-          .select("id,date,shift_date,driver_id,mula,tamat,start_time,end_time")
+          .select("id,date,shift_date,driver_id,mula,tamat,start_time,end_time,status")
           .eq("tenant_id", tenantId)
           .or(`date.eq.${requestedDate},shift_date.eq.${requestedDate}`),
       ]);
 
-      if (bookingResult.error || scheduleResult.error) {
+      if (overlapBookingResult.error || legacyBookingResult.error || scheduleResult.error) {
         console.error("[public-booking-data] date lookup failed", {
-          bookings: bookingResult.error?.message,
+          overlappingBookings: overlapBookingResult.error?.message,
+          legacyBookings: legacyBookingResult.error?.message,
           schedules: scheduleResult.error?.message,
         });
         return json({ error: "Unable to check availability for this date. Please try again." }, 503);
       }
 
-      payload.bookings = (bookingResult.data || []).map((row: any) => ({
+      const bookingRows = new Map<string, any>();
+      for (const row of [...(overlapBookingResult.data || []), ...(legacyBookingResult.data || [])]) {
+        bookingRows.set(String(row.id), row);
+      }
+
+      payload.bookings = [...bookingRows.values()]
+        .sort((a: any, b: any) => String(a.date_time || "").localeCompare(String(b.date_time || "")))
+        .map((row: any) => ({
         id: row.id,
         status: row.status,
         dateTime: row.date_time,
@@ -142,6 +157,7 @@ Deno.serve(async (request: Request) => {
         DriverId: row.driver_id,
         Mula: row.mula || row.start_time || "09:00",
         Tamat: row.tamat || row.end_time || "17:00",
+        status: row.status || "",
         tenantId,
       }));
     }
