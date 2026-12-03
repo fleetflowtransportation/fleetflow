@@ -415,6 +415,24 @@ Deno.serve(async (request: Request) => {
     const booking = resolved.booking as Record<string, any>;
     const tokenHash = resolved.tokenHash as string;
 
+    if (action === "attach_calendar_event") {
+      const calendarEventId = String(body?.calendarEventId || "").trim().slice(0, 255);
+      if (!calendarEventId) return json({ error: "A valid calendar event ID is required." }, 400);
+      const { data: updated, error } = await supabase
+        .from("bookings")
+        .update({ calendar_event_id: calendarEventId })
+        .eq("id", booking.id)
+        .eq("tenant_id", tenantId)
+        .in("status", ["Pending", "Assigned", "Confirmed"])
+        .select("id")
+        .maybeSingle();
+      if (error || !updated) {
+        console.error("[manage-booking] secure calendar event attachment failed", error);
+        return json({ error: "Unable to attach the calendar event to this booking." }, 409);
+      }
+      return json({ success: true });
+    }
+
     if (action === "get") {
       const canManage = booking.status !== "Cancelled";
       return json({ booking: toPublicBooking(booking), canManage });
