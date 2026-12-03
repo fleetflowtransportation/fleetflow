@@ -278,7 +278,7 @@ export const ManageBookingPage: React.FC<ManageBookingPageProps> = ({ tenantId, 
         <div className="mb-6 rounded-2xl bg-gradient-to-r from-indigo-900 to-slate-900 px-6 py-7 text-white shadow-lg">
           <p className="text-xs font-bold uppercase tracking-[0.18em] text-indigo-200">FleetFlow • Public Booking</p>
           <h1 className="mt-2 text-2xl font-black sm:text-3xl">Manage Your Booking</h1>
-          <p className="mt-2 max-w-xl text-sm text-indigo-100">Update your destination addresses, add or reorder stops, or cancel your booking without signing in.</p>
+          <p className="mt-2 max-w-xl text-sm text-indigo-100">{canManage ? 'Update your destination addresses, add or reorder stops, or cancel your booking.' : 'View your booking details and latest recorded vehicle parking location.'}</p>
         </div>
 
         {loading ? (
@@ -287,7 +287,7 @@ export const ManageBookingPage: React.FC<ManageBookingPageProps> = ({ tenantId, 
           <div className="rounded-2xl border border-rose-200 bg-white p-8 shadow-sm">
             <h2 className="text-lg font-bold text-rose-800">Booking link unavailable</h2>
             <p className="mt-2 text-sm text-slate-600">{errorMessage}</p>
-            <p className="mt-4 text-xs text-slate-500">For security, this link cannot be used after the booking starts or is marked Completed.</p>
+            <p className="mt-4 text-xs text-slate-500">For security, this link is available only until the scheduled return time and is revoked immediately if the booking is cancelled.</p>
           </div>
         ) : booking ? (
           <div className="space-y-5">
