@@ -48,7 +48,7 @@ Deno.serve(async (request: Request) => {
 
     const [tenantResult, vehicleResult, driverResult] = await Promise.all([
       supabase.from("tenants")
-        .select("id,name,company_name,status,logo_url,phone,email,address,postcode,city,state,website,operating_hours")
+        .select("id,name,company_name,status,logo_url,phone,email,address,postcode,city,state,website,operating_hours,google_apps_script_url,google_calendar_id,google_drive_id")
         .eq("id", tenantId).maybeSingle(),
       supabase.from("vehicles")
         .select("id,name,vehicle_type,vehicle_status,allow_self_drive,specifications")
@@ -87,10 +87,13 @@ Deno.serve(async (request: Request) => {
         state: tenant.state || "",
         website: tenant.website || "",
         operatingHours: tenant.operating_hours || "",
+        googleAppsScriptUrl: tenant.google_apps_script_url || "",
+        googleCalendarId: tenant.google_calendar_id || "",
+        googleDriveId: tenant.google_drive_id || "",
       },
       vehicles: (vehicleResult.data || []).map(parseVehicle),
       users: (driverResult.data || []).map((driver: any) => ({
-        id: driver.id, name: driver.name || "", role: "driver", status: "active",
+        id: driver.id, name: driver.name || "", phone: driver.phone || "", role: "driver", status: "active",
       })),
       bookings: [],
       driverSchedules: [],
