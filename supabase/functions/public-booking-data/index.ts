@@ -142,8 +142,8 @@ Deno.serve(async (request: Request) => {
         .map((row: any) => ({
         id: row.id,
         status: row.status,
-        dateTime: row.date_time,
-        finishDateTime: row.finish_date_time || undefined,
+        dateTime: row.date_time || (row.start_date && row.start_time ? `${row.start_date}T${row.start_time}:00` : ""),
+        finishDateTime: row.finish_date_time || (row.end_date && row.end_time ? `${row.end_date}T${row.end_time}:00` : undefined),
         requesterName: row.requester_name || "",
         driverId: row.driver_id || null,
         vehicleId: row.vehicle_id || null,
