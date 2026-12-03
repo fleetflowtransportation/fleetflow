@@ -57,6 +57,11 @@ const bookingEnd = (booking: Record<string, any>) => {
   return start ? new Date(start.getTime() + 2 * 60 * 60 * 1000) : null;
 };
 
+const isPastStart = (booking: Record<string, any>) => {
+  const start = bookingStart(booking);
+  return !start || Date.now() >= start.getTime();
+};
+
 type BookingAccessMode = "full_access" | "read_only" | "expired";
 
 const getBookingAccessMode = (booking: Record<string, any>): BookingAccessMode => {
