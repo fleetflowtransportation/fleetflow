@@ -274,6 +274,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
         DriverId: row.DriverId,
         Mula: row.Mula,
         Tamat: row.Tamat,
+        status: row.status || '',
         tenantId: resolvedTenantId,
       }));
       setBookings(freshBookings);
