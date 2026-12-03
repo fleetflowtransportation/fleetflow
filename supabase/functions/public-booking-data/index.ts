@@ -14,9 +14,12 @@ const corsHeaders = {
 };
 const json = (body: Record<string, unknown>, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: corsHeaders });
-const isDate = (value: unknown): value is string =>
-  typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-  !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+const isDate = (value: unknown): value is string => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
+};
 
 const parseVehicle = (row: Record<string, any>) => {
   let metadata: Record<string, any> = {};
@@ -68,7 +71,7 @@ Deno.serve(async (request: Request) => {
       });
       return json({ error: "Unable to load booking information. Please try again." }, 503);
     }
-    if (!tenantResult.data || tenantResult.data.status === "inactive") {
+    if (!tenantResult.data || String(tenantResult.data.status || "").toLowerCase() !== "active") {
       return json({ error: "This organization is not available for booking." }, 404);
     }
 
