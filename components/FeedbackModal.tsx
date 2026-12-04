@@ -39,6 +39,9 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({ isOpen, onClose, c
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Hooks must run on every render, including while the modal is closed.
+  useBodyScrollLock(isOpen);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -88,10 +91,6 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({ isOpen, onClose, c
     setErrorMsg(null);
     onClose();
   };
-
-  useBodyScrollLock(isOpen);
-
-  if (!isOpen) return null;
 
   return (
     <div 
