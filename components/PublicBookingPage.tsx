@@ -81,30 +81,53 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
   const [loading, setLoading] = useState(true);
   const [showPolicyModal, setShowPolicyModal] = useState(false);
 
-  // Initialize and load tenant data
+  const resolvedTenantId = (!tenantId || tenantId === 'yayasan-chow-kit-demo' || tenantId === 'yayasan-chow-kit') ? 'yck' : tenantId;
+
+  // Public pages load only the allowlisted fields returned by the public Edge Function.
   useEffect(() => {
+    let cancelled = false;
     setLoading(true);
-    const resolvedTenantId = (!tenantId || tenantId === 'yayasan-chow-kit-demo' || tenantId === 'yayasan-chow-kit') ? 'yck' : tenantId;
     storageService.setTenantId(resolvedTenantId);
-    
-    Promise.all([
-      storageService.getTenant(resolvedTenantId),
-      storageService.getVehicles(),
-      storageService.getUsers(),
-      storageService.getBookings(),
-      storageService.getDriverSchedules()
-    ]).then(([t, v, u, b, s]) => {
-      setTenant(t);
-      setVehicles(v);
-      setUsers(u);
-      setBookings(b);
-      setDriverSchedules(s);
+
+    getSupabase().functions.invoke('public-booking-data', {
+      body: { tenantId: resolvedTenantId },
+    }).then(({ data, error }) => {
+      if (cancelled) return;
+      if (error || data?.error || !data?.tenant) {
+        throw new Error(data?.error || error?.message || 'Unable to load public booking information.');
+      }
+
+      const tenantData = data.tenant;
+      setTenant({
+        id: tenantData.id,
+        name: tenantData.name,
+        companyName: tenantData.name,
+        status: tenantData.status === 'inactive' ? 'inactive' : 'active',
+        logoUrl: tenantData.logoUrl || '',
+        phone: tenantData.phone || '',
+        email: tenantData.email || '',
+        address: tenantData.address || '',
+        postcode: tenantData.postcode || '',
+        city: tenantData.city || '',
+        state: tenantData.state || '',
+        website: tenantData.website || '',
+        operatingHours: tenantData.operatingHours || '',
+        googleAppsScriptUrl: tenantData.googleAppsScriptUrl || '',
+        googleCalendarId: tenantData.googleCalendarId || '',
+      });
+      setVehicles(Array.isArray(data.vehicles) ? data.vehicles : []);
+      setUsers(Array.isArray(data.users) ? data.users : []);
+      setBookings([]);
+      setDriverSchedules([]);
       setLoading(false);
     }).catch(err => {
-      console.error('[PublicBooking] Failed to load tenant data:', err);
+      if (cancelled) return;
+      console.error('[PublicBooking] Failed to load public booking data:', err);
       setLoading(false);
     });
-  }, [tenantId]);
+
+    return () => { cancelled = true; };
+  }, [resolvedTenantId]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
@@ -220,36 +243,57 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
 
     setIsSubmitting(true);
 
-    // Fetch real-time active bookings and schedules to prevent stale client race conditions
-    let freshBookings = bookings;
-    let freshSchedules = driverSchedules;
-    let freshUsers = users;
-    let freshVehicles = vehicles;
+    // Refresh only the selected date's approved availability data through the public Edge Function.
+    let freshBookings: any[] = [];
+    let freshSchedules: any[] = [];
+    const freshUsers = users;
+    const freshVehicles = vehicles;
     try {
-      const [b, s, u, v] = await Promise.all([
-        storageService.getBookings(),
-        storageService.getDriverSchedules(),
-        storageService.getUsers(),
-        storageService.getVehicles(),
-      ]);
-      if (b && b.length >= 0) {
-        freshBookings = b;
-        setBookings(b);
+      const { data, error } = await getSupabase().functions.invoke('public-booking-data', {
+        body: { tenantId: resolvedTenantId, bookingDate: formData.bookingDate },
+      });
+      if (error || data?.error || !Array.isArray(data?.bookings) || !Array.isArray(data?.driverSchedules)) {
+        throw new Error(data?.error || error?.message || 'Live booking data could not be verified.');
       }
-      if (s && s.length >= 0) {
-        freshSchedules = s;
-        setDriverSchedules(s);
-      }
-      if (u && u.length > 0) {
-        freshUsers = u;
-        setUsers(u);
-      }
-      if (v && v.length > 0) {
-        freshVehicles = v;
-        setVehicles(v);
-      }
+      freshBookings = data.bookings.map((row: any) => ({
+        id: row.id,
+        status: row.status,
+        dateTime: row.dateTime,
+        finishDateTime: row.finishDateTime,
+        requesterName: row.requesterName || '',
+        driverId: row.driverId || null,
+        vehicleId: row.vehicleId || null,
+        serviceType: row.serviceType || 'Perlu Driver',
+        calendarEventTitle: row.calendarEventTitle || '',
+        calendarColor: row.calendarColor || '',
+        tenantId: resolvedTenantId,
+      }));
+      freshSchedules = data.driverSchedules.map((row: any) => ({
+        id: row.id,
+        Date: row.Date,
+        DriverId: row.DriverId,
+        Mula: row.Mula,
+        Tamat: row.Tamat,
+        status: row.status || '',
+        tenantId: resolvedTenantId,
+      }));
+      setBookings(freshBookings);
+      setDriverSchedules(freshSchedules);
     } catch (e) {
-      console.warn('[PublicBookingPage] Real-time fetch warning:', e);
+      console.error('[PublicBookingPage] Live schedule verification failed; submission blocked:', e);
+      setIsSubmitting(false);
+      alert('Unable to verify the latest booking and driver roster for this date. Your booking was not submitted. Please refresh the page or contact Admin.');
+      return;
+    }
+
+    // Fail closed: never let the booking engine silently use demo/sample drivers.
+    if (formData.serviceType === 'Perlu Driver' && !freshUsers.some((u: any) =>
+      ['driver', 'pemandu'].includes(String(u.role || '').toLowerCase()) &&
+      String(u.status || 'active').toLowerCase() === 'active'
+    )) {
+      setIsSubmitting(false);
+      alert('No active drivers could be verified for this organization. Your booking was not submitted. Please contact Admin.');
+      return;
     }
 
     const normalizedStops = normalizeStopsForSave(stops);
@@ -285,9 +329,10 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
       vehicles: freshVehicles,
       lastDriverAssignedId: null,
     });
+    let confirmedResult = result;
 
     if (result.status === 'Conflict') {
-      setSubmitResult(result);
+      setSubmitResult(confirmedResult);
       setIsSubmitting(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -335,13 +380,13 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
       conflictReason: result.conflictReason,
       isPreWorkingHour: result.isPreWorkingHour,
       warningNotes: result.warningNotes,
-      tenantId: tenantId,
+      tenantId: resolvedTenantId,
     };
 
     // Save the booking first so the secure management endpoint can verify it exists.
     try {
       const { data: linkData, error: linkError } = await getSupabase().functions.invoke('manage-booking', {
-        body: { action: 'create', tenantId, booking: newBooking },
+        body: { action: 'create', tenantId: resolvedTenantId, booking: newBooking },
       });
 
       if (linkError || !linkData?.token) {
@@ -349,12 +394,33 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
         throw new Error(linkData?.error || linkError?.message || 'Unable to save the booking and create its secure management link.');
       }
 
+      // Use the server-confirmed assignment, never the browser's advisory driver choice.
+      const serverBooking = linkData.booking;
+      if (serverBooking) {
+        newBooking.driverId = serverBooking.driverId || undefined;
+        newBooking.vehicleId = serverBooking.vehicleId || undefined;
+        newBooking.status = serverBooking.status || newBooking.status;
+        newBooking.calendarEventTitle = serverBooking.calendarEventTitle || newBooking.calendarEventTitle;
+        newBooking.calendarColor = serverBooking.calendarColor || newBooking.calendarColor;
+        newBooking.adminNotes = serverBooking.adminNotes || newBooking.adminNotes;
+        newBooking.warningNotes = serverBooking.warningNotes || newBooking.warningNotes;
+        newBooking.isPreWorkingHour = serverBooking.isPreWorkingHour === true;
+        confirmedResult = {
+          ...result,
+          status: serverBooking.status || result.status,
+          driverId: serverBooking.driverId || null,
+          vehicleId: serverBooking.vehicleId || null,
+          calendarEventTitle: serverBooking.calendarEventTitle || result.calendarEventTitle,
+          calendarColor: serverBooking.calendarColor || result.calendarColor,
+        };
+      }
+
       // Use the public custom domain, not a Vercel preview URL protected by Vercel SSO.
       const publicAppUrl = (import.meta.env.VITE_PUBLIC_APP_URL || 'https://armadaflow.vercel.app').replace(/\/$/, '');
       const manageBookingUrl = new URL(publicAppUrl);
       manageBookingUrl.search = '';
       manageBookingUrl.searchParams.set('action', 'manage-booking');
-      manageBookingUrl.searchParams.set('tenant_id', tenantId);
+      manageBookingUrl.searchParams.set('tenant_id', resolvedTenantId);
       manageBookingUrl.searchParams.set('token', linkData.token);
 
       // Only create the calendar event and send confirmation email after the management link exists.
@@ -369,7 +435,17 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({ tenantId, 
           );
           if (calEventId) {
             newBooking.calendarEventId = calEventId;
-            await storageService.updateBooking({ id: newBooking.id, calendarEventId: calEventId });
+            const { error: calendarLinkError, data: calendarLinkData } = await getSupabase().functions.invoke('manage-booking', {
+              body: {
+                action: 'attach_calendar_event',
+                tenantId: resolvedTenantId,
+                token: linkData.token,
+                calendarEventId: calEventId,
+              },
+            });
+            if (calendarLinkError || calendarLinkData?.error) {
+              console.warn('[PublicBooking] Calendar event was created but its ID could not be attached securely:', calendarLinkError || calendarLinkData);
+            }
           }
         } catch (err) {
           console.warn('[Google Calendar] Failed to create event:', err);

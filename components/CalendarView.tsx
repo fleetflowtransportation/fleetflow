@@ -559,8 +559,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     context = useAppContext();
   } catch {}
 
-  const users = customUsers || context?.users || [];
-  const vehicles = customVehicles || context?.vehicles || [];
+  const [publicCalendarUsers, setPublicCalendarUsers] = useState<User[]>([]);
+  const [publicCalendarVehicles, setPublicCalendarVehicles] = useState<Vehicle[]>([]);
+  const users = isPublic ? publicCalendarUsers : (customUsers || context?.users || []);
+  const vehicles = isPublic ? publicCalendarVehicles : (customVehicles || context?.vehicles || []);
   const currentUser = context?.currentUser || null;
   const deleteBooking = context?.deleteBooking || (() => {});
 
@@ -651,7 +653,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   // 2. Fetch Lightweight Data based on Date Range & Specific Column Selection (Reduces Supabase Egress)
   const fetchCalendarBookings = useCallback(async () => {
-    if (customBookings) {
+    if (customBookings && !isPublic) {
       setServerBookings(customBookings);
       setHasFetched(true);
       return;
@@ -662,6 +664,33 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     const tenantId = context?.activeTenant?.id || currentUser?.tenantId || storageService.getTenantId();
 
     try {
+      if (isPublic) {
+        const { data, error } = await supabase.functions.invoke("public-calendar", {
+          body: { tenantId, startDate: startStr.slice(0, 10), endDate: endStr.slice(0, 10) },
+        });
+        if (error || !data || !Array.isArray(data.bookings)) {
+          throw error || new Error("Invalid public calendar response");
+        }
+        const safeUsers: User[] = (Array.isArray(data.users) ? data.users : []).map((u: any) => ({
+          id: String(u.id), name: String(u.name || ""), role: "driver", status: "active", email: "", phone: "", joiningDate: "", address: "", tenantId,
+        } as User));
+        const safeVehicles: Vehicle[] = (Array.isArray(data.vehicles) ? data.vehicles : []).map((v: any) => ({
+          id: String(v.id), name: String(v.name || ""), plateNumber: "", vehicleType: "Van", brandMake: "", ownershipType: "Owned", vehicleStatus: "Active", currentOdometer: 0, seatingCapacity: 0, tenantId,
+        } as Vehicle));
+        const safeBookings: Booking[] = data.bookings.map((row: any) => ({
+          id: String(row.id), status: row.status, dateTime: row.dateTime, finishDateTime: row.finishDateTime,
+          requesterName: row.requesterName || "", driverId: row.driverId || null, vehicleId: row.vehicleId || null,
+          destination: row.destination || "", stops: undefined, purpose: "", department: "", pickupPoint: "", address: "",
+          passengers: [], shouldWait: false, serviceType: row.serviceType || "Perlu Driver", calendarColor: row.calendarColor,
+          tenantId,
+        } as Booking));
+        setPublicCalendarUsers(safeUsers);
+        setPublicCalendarVehicles(safeVehicles);
+        setServerBookings(safeBookings);
+        setHasFetched(true);
+        return;
+      }
+
       const buildQuery = (client = supabase) => {
         let q = client
           .from('bookings')
@@ -739,15 +768,23 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       }
     } catch (err: any) {
       console.warn('[CalendarView] Network exception:', err?.message);
-      fallbackToContextBookings(start, end);
+      if (isPublic) {
+        setServerBookings([]);
+        setPublicCalendarUsers([]);
+        setPublicCalendarVehicles([]);
+        setHasFetched(true);
+      } else {
+        fallbackToContextBookings(start, end);
+      }
     } finally {
       setLoading(false);
     }
-  }, [customBookings, getDateRange, fallbackToContextBookings, context?.activeTenant?.id, currentUser?.tenantId]);
+  }, [customBookings, isPublic, getDateRange, fallbackToContextBookings, context?.activeTenant?.id, currentUser?.tenantId]);
 
   // 3. Realtime WebSocket Subscription with Leak-Free Cleanup
   useEffect(() => {
     fetchCalendarBookings();
+    if (isPublic) return;
 
     // Clean up any existing channel before setting up a new one
     if (realtimeChannelRef.current) {
@@ -776,11 +813,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         realtimeChannelRef.current = null;
       }
     };
-  }, [fetchCalendarBookings]);
+  }, [fetchCalendarBookings, isPublic]);
 
   // 4. Fetch Full Detail On-Demand (Google Drive URL, Passengers, Notes) only when clicked
   const handleSelectBooking = useCallback(async (bookingId: string) => {
     setSelectedBookingId(bookingId);
+
+    if (isPublic) {
+      const publicPreview = serverBookings.find(b => b.id === bookingId);
+      if (publicPreview) setSelectedBooking(publicPreview);
+      return;
+    }
 
     // 1. Check in-memory cache first
     if (detailsCacheRef.current.has(bookingId)) {
@@ -863,7 +906,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     } finally {
       setLoadingDetail(false);
     }
-  }, [serverBookings, context?.bookings]);
+  }, [isPublic, serverBookings, context?.bookings]);
 
   const handleCloseDetail = useCallback(() => {
     setSelectedBookingId(null);
@@ -872,10 +915,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   // Effective bookings to render in calendar views
   const bookings = useMemo(() => {
-    if (customBookings) return customBookings;
+    if (customBookings && !isPublic) return customBookings;
     if (hasFetched) return serverBookings;
     return context?.bookings || [];
-  }, [customBookings, hasFetched, serverBookings, context?.bookings]);
+  }, [customBookings, isPublic, hasFetched, serverBookings, context?.bookings]);
 
   // Timeline container ref for auto-scrolling to daytime (~8am or current hour)
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
