@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { useAppContext } from '../context/AppContext';
 import {
   FuelIcon,
@@ -8,12 +8,19 @@ import {
   ClockIcon,
   UserGroupIcon,
   ExclamationIcon,
-  PlusIcon,
   RouteIcon,
   ChartBarIcon,
   WrenchScrewdriverIcon,
   CalendarIcon,
 } from './icons/Icons';
+
+type AlertItem = {
+  id: string;
+  severity: 'high' | 'medium';
+  title: string;
+  detail: string;
+  href: string;
+};
 
 const AdminDashboard: React.FC = () => {
   const {
@@ -24,713 +31,385 @@ const AdminDashboard: React.FC = () => {
     odometerLogs,
     issueLogs,
     maintenanceIntervals,
+    maintenanceLogs,
+    driverSchedules,
+    vehicleRenewals,
     activeTenant,
   } = useAppContext();
 
-  const [trendRange, setTrendRange] = useState<'7d' | '30d'>('7d');
-  const [topMetric, setTopMetric] = useState<'fuel' | 'trips' | 'mileage'>('fuel');
+  const now = new Date();
+  const todayKey = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+  const monthKey = todayKey.slice(0, 7);
+  const activeDrivers = users.filter(user => user.role === 'driver' && user.status === 'active');
 
-  const drivers = useMemo(
-    () => users.filter((u) => u.role === 'driver' || u.id === 'driver-aziz'),
-    [users]
-  );
-
-  // ---------- Date helpers ----------
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  const daysAgo = (n: number) => {
-    const d = new Date(today);
-    d.setDate(d.getDate() - n);
-    return d;
+  const dateKeyFromDateTime = (value?: string) => {
+    if (!value) return '';
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return value.slice(0, 10);
+    return [parsed.getFullYear(), String(parsed.getMonth() + 1).padStart(2, '0'), String(parsed.getDate()).padStart(2, '0')].join('-');
   };
 
-  const isSameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
+  const dateOnlyKey = (value?: string) => value ? value.slice(0, 10) : '';
+  const dateFromKey = (value: string) => {
+    const [year, month, day] = value.split('-').map(Number);
+    return new Date(year, month - 1, day);
+  };
+  const daysUntil = (value?: string) => {
+    if (!value) return null;
+    const due = dateFromKey(dateOnlyKey(value));
+    const today = dateFromKey(todayKey);
+    return Math.round((due.getTime() - today.getTime()) / 86400000);
+  };
+  const formatDate = (value?: string) => {
+    if (!value) return 'Date not set';
+    const parsed = new Date(value.length === 10 ? value + 'T00:00:00' : value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+  const formatTime = (value?: string) => {
+    if (!value) return '';
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleTimeString('en-MY', { hour: 'numeric', minute: '2-digit' });
+  };
+  const money = (value: number) => `RM ${value.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const isOperationalBooking = (status: string) => ['Pending', 'Assigned', 'Confirmed'].includes(status);
 
-  const parseDate = (s?: string) => (s ? new Date(s) : null);
+  const todayBookings = useMemo(() => bookings
+    .filter(booking => dateKeyFromDateTime(booking.dateTime) === todayKey && booking.status !== 'Cancelled' && booking.status !== 'Completed')
+    .sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime()), [bookings, todayKey]);
 
-  // ---------- Core stats ----------
-  const stats = useMemo(() => {
-    const activeStatuses = ['Pending', 'Assigned', 'Confirmed'];
-    const active = bookings.filter((b) => activeStatuses.includes(b.status)).length;
-    const completed = bookings.filter((b) => b.status === 'Completed').length;
-    const conflicts = bookings.filter((b) => b.status === 'Conflict').length;
-    // A booking is delayed only after its expected end time plus a 2-hour grace period.
-    // Use the recorded finish time when available; otherwise assume a 2-hour booking from its start.
-    const delayed = bookings.filter((b) => {
-      if (!['Assigned', 'Confirmed', 'Pending'].includes(b.status)) return false;
-      const start = parseDate(b.dateTime);
-      if (!start) return false;
-      const expectedEnd = parseDate(b.finishDateTime) || new Date(start.getTime() + 2 * 60 * 60 * 1000);
-      const graceEnd = new Date(expectedEnd.getTime() + 2 * 60 * 60 * 1000);
-      return graceEnd < new Date();
-    }).length;
+  const upcomingBookings = useMemo(() => bookings
+    .filter(booking => dateKeyFromDateTime(booking.dateTime) >= todayKey && isOperationalBooking(booking.status))
+    .sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime()), [bookings, todayKey]);
 
-    const todayFuel = fuelLogs.filter((f) => {
-      const d = parseDate(f.date);
-      return d && isSameDay(d, today);
+  const onDutyDriverIds = new Set(driverSchedules
+    .filter(shift => dateOnlyKey(shift.Date) === todayKey)
+    .map(shift => shift.DriverId)
+    .filter(id => activeDrivers.some(driver => driver.id === id)));
+
+  const currentlyUsedVehicleIds = new Set(bookings.filter(booking => {
+    if (!booking.vehicleId || !isOperationalBooking(booking.status)) return false;
+    const start = new Date(booking.dateTime);
+    const end = booking.finishDateTime ? new Date(booking.finishDateTime) : new Date(start.getTime() + 2 * 60 * 60 * 1000);
+    return !Number.isNaN(start.getTime()) && start <= now && end >= now;
+  }).map(booking => booking.vehicleId));
+
+  const availableVehicles = vehicles.filter(vehicle =>
+    (!vehicle.vehicleStatus || vehicle.vehicleStatus === 'Active') &&
+    !issueLogs.some(issue => issue.vehicleId === vehicle.id && issue.isVehicleOutOfService && issue.status !== 'Resolved') &&
+    !currentlyUsedVehicleIds.has(vehicle.id)
+  );
+
+  const alerts = useMemo<AlertItem[]>(() => {
+    const items: AlertItem[] = [];
+
+    bookings.filter(booking => booking.status === 'Conflict').slice(0, 5).forEach(booking => {
+      items.push({
+        id: `conflict-${booking.id}`,
+        severity: 'high',
+        title: 'Booking conflict needs resolution',
+        detail: `${formatDate(booking.dateTime)} · ${booking.requesterName} · ${booking.destination || booking.purpose}`,
+        href: '/bookings',
+      });
     });
-    const fuelTodayL = todayFuel.reduce((s, f) => s + (f.liters || 0), 0);
-    const fuelTodayCost = todayFuel.reduce((s, f) => s + (f.cost || 0), 0);
 
-    const yesterday = daysAgo(1);
-    const yFuel = fuelLogs.filter((f) => {
-      const d = parseDate(f.date);
-      return d && isSameDay(d, yesterday);
+    bookings.filter(booking => booking.status === 'Confirmed' && booking.serviceType === 'Perlu Driver' && !booking.driverId && dateKeyFromDateTime(booking.dateTime) >= todayKey).slice(0, 5).forEach(booking => {
+      items.push({
+        id: `driver-${booking.id}`,
+        severity: 'high',
+        title: 'Confirmed booking has no driver',
+        detail: `${formatDate(booking.dateTime)} · ${formatTime(booking.dateTime)} · ${booking.requesterName}`,
+        href: '/bookings',
+      });
     });
-    const fuelYestL = yFuel.reduce((s, f) => s + (f.liters || 0), 0);
 
-    const fuelTrendPct =
-      fuelYestL > 0 ? ((fuelTodayL - fuelYestL) / fuelYestL) * 100 : fuelTodayL > 0 ? 100 : 0;
+    bookings.filter(booking => booking.status === 'Confirmed' && !booking.vehicleId && dateKeyFromDateTime(booking.dateTime) >= todayKey).slice(0, 5).forEach(booking => {
+      items.push({
+        id: `vehicle-${booking.id}`,
+        severity: 'medium',
+        title: 'Confirmed booking has no vehicle',
+        detail: `${formatDate(booking.dateTime)} · ${formatTime(booking.dateTime)} · ${booking.destination || booking.purpose}`,
+        href: '/bookings',
+      });
+    });
 
-    const totalMileage = odometerLogs.reduce((s, o) => s + (o.distance || 0), 0);
-    const totalFuelCost = fuelLogs.reduce((s, f) => s + (f.cost || 0), 0);
-
-    const activeVehicles = vehicles.filter(
-      (v) => !v.vehicleStatus || v.vehicleStatus === 'Active'
-    ).length;
-    const maintVehicles = vehicles.filter((v) => v.vehicleStatus === 'Under Maintenance').length;
-    const inactiveVehicles = vehicles.filter(
-      (v) => v.vehicleStatus === 'Inactive' || v.vehicleStatus === 'Sold'
-    ).length;
-
-    const openIssues = issueLogs.filter((i) => i.status === 'Open' || i.status === 'In Progress').length;
-
-    // Maintenance due soon (next 14 days or overdue by odometer/date)
-    const now = new Date();
-    const soon = new Date(now);
-    soon.setDate(soon.getDate() + 14);
-    const maintDue = maintenanceIntervals.filter((m) => {
-      if (m.nextDueDate) {
-        const d = new Date(m.nextDueDate);
-        return d <= soon;
+    bookings.filter(booking => booking.status === 'Confirmed' && booking.serviceType === 'Perlu Driver' && booking.driverId && dateKeyFromDateTime(booking.dateTime) >= todayKey).forEach(booking => {
+      const bookingDay = dateKeyFromDateTime(booking.dateTime);
+      const hasMatchingShift = driverSchedules.some(shift => dateOnlyKey(shift.Date) === bookingDay && shift.DriverId === booking.driverId);
+      if (!hasMatchingShift) {
+        items.push({
+          id: `roster-${booking.id}`,
+          severity: 'high',
+          title: 'Assigned driver has no matching duty roster',
+          detail: `${formatDate(booking.dateTime)} · ${booking.requesterName} · Check driver shift coverage`,
+          href: '/schedule',
+        });
       }
-      return false;
-    }).length;
-
-    const needsAttention = conflicts + delayed + openIssues + maintDue + maintVehicles;
-
-    return {
-      active,
-      completed,
-      conflicts,
-      delayed,
-      fuelTodayL,
-      fuelTodayCost,
-      fuelTrendPct,
-      totalMileage,
-      totalFuelCost,
-      activeVehicles,
-      maintVehicles,
-      inactiveVehicles,
-      totalVehicles: vehicles.length,
-      openIssues,
-      maintDue,
-      needsAttention,
-      utilization:
-        vehicles.length > 0
-          ? Math.round((activeVehicles / vehicles.length) * 100)
-          : 0,
-    };
-  }, [bookings, fuelLogs, odometerLogs, vehicles, issueLogs, maintenanceIntervals]);
-
-  // ---------- Trend data (last N days) ----------
-  const trendData = useMemo(() => {
-    const days = trendRange === '7d' ? 7 : 30;
-    const points: { label: string; fuelL: number; trips: number; date: Date }[] = [];
-
-    for (let i = days - 1; i >= 0; i--) {
-      const d = daysAgo(i);
-      const label =
-        days <= 7
-          ? d.toLocaleDateString('en-MY', { weekday: 'short' })
-          : `${d.getDate()}/${d.getMonth() + 1}`;
-
-      const dayFuel = fuelLogs
-        .filter((f) => {
-          const fd = parseDate(f.date);
-          return fd && isSameDay(fd, d);
-        })
-        .reduce((s, f) => s + (f.liters || 0), 0);
-
-      const dayTrips = bookings.filter((b) => {
-        const bd = parseDate(b.dateTime);
-        return bd && isSameDay(bd, d) && b.status === 'Completed';
-      }).length;
-
-      points.push({ label, fuelL: dayFuel, trips: dayTrips, date: d });
-    }
-    return points;
-  }, [fuelLogs, bookings, trendRange]);
-
-  const maxFuel = Math.max(...trendData.map((p) => p.fuelL), 1);
-  const maxTrips = Math.max(...trendData.map((p) => p.trips), 1);
-
-  // ---------- Top vehicles ----------
-  const topVehicles = useMemo(() => {
-    const map = vehicles.map((v) => {
-      const vFuel = fuelLogs.filter((f) => f.vehicleId === v.id);
-      const fuelL = vFuel.reduce((s, f) => s + (f.liters || 0), 0);
-      const fuelCost = vFuel.reduce((s, f) => s + (f.cost || 0), 0);
-      const vOdo = odometerLogs.filter((o) => o.vehicleId === v.id);
-      const mileage = vOdo.reduce((s, o) => s + (o.distance || 0), 0);
-      const trips = bookings.filter(
-        (b) => b.vehicleId === v.id && b.status === 'Completed'
-      ).length;
-      return {
-        id: v.id,
-        name: v.name,
-        plate: v.plateNumber,
-        fuelL,
-        fuelCost,
-        mileage,
-        trips,
-        status: v.vehicleStatus || 'Active',
-      };
     });
 
-    if (topMetric === 'fuel') map.sort((a, b) => b.fuelL - a.fuelL);
-    else if (topMetric === 'trips') map.sort((a, b) => b.trips - a.trips);
-    else map.sort((a, b) => b.mileage - a.mileage);
-
-    return map.slice(0, 6);
-  }, [vehicles, fuelLogs, odometerLogs, bookings, topMetric]);
-
-  const maxTopValue = Math.max(
-    ...topVehicles.map((v) =>
-      topMetric === 'fuel' ? v.fuelL : topMetric === 'trips' ? v.trips : v.mileage
-    ),
-    1
-  );
-
-  // ---------- Fleet status for donut ----------
-  const fleetStatus = useMemo(() => {
-    const active = vehicles.filter((v) => !v.vehicleStatus || v.vehicleStatus === 'Active').length;
-    const maint = vehicles.filter((v) => v.vehicleStatus === 'Under Maintenance').length;
-    const inactive = vehicles.filter(
-      (v) => v.vehicleStatus === 'Inactive' || v.vehicleStatus === 'Sold'
-    ).length;
-    const total = vehicles.length || 1;
-    return [
-      { label: 'Active', value: active, color: '#4f46e5', pct: (active / total) * 100 },
-      { label: 'Maintenance', value: maint, color: '#f59e0b', pct: (maint / total) * 100 },
-      { label: 'Inactive', value: inactive, color: '#94a3b8', pct: (inactive / total) * 100 },
-    ];
-  }, [vehicles]);
-
-  // Simple donut segments
-  const donutSegments = useMemo(() => {
-    let cumulative = 0;
-    const r = 40;
-    const c = 2 * Math.PI * r;
-    return fleetStatus.map((s) => {
-      const dash = (s.pct / 100) * c;
-      const offset = -cumulative;
-      cumulative += dash;
-      return { ...s, dash, offset, circumference: c };
+    issueLogs.filter(issue => issue.status !== 'Resolved').slice(0, 5).forEach(issue => {
+      const vehicle = vehicles.find(item => item.id === issue.vehicleId);
+      items.push({
+        id: `issue-${issue.id}`,
+        severity: issue.isVehicleOutOfService || issue.priority === 'High' ? 'high' : 'medium',
+        title: issue.isVehicleOutOfService ? `${vehicle?.name || 'Vehicle'} is out of service` : issue.issueTitle,
+        detail: `${issue.priority} priority · ${issue.status} · ${vehicle?.plateNumber || 'Vehicle'}`,
+        href: '/maintenance',
+      });
     });
-  }, [fleetStatus]);
 
-  // ---------- Alerts ----------
-  const alerts = useMemo(() => {
-    const list: { id: string; severity: 'high' | 'medium' | 'low'; title: string; sub: string }[] = [];
-
-    bookings
-      .filter((b) => b.status === 'Conflict')
-      .slice(0, 3)
-      .forEach((b) => {
-        list.push({
-          id: `conflict-${b.id}`,
-          severity: 'high',
-          title: `Booking conflict — ${b.destination || b.purpose}`,
-          sub: b.requesterName || 'Unknown requester',
-        });
-      });
-
-    // Self-drive bookings must be completed through the QR odometer flow.
-    // Flag only after the expected finish time plus the same 2-hour grace period.
-    bookings
-      .filter((b) => {
-        if (b.serviceType !== 'Self-Drive' || !['Pending', 'Assigned', 'Confirmed'].includes(b.status)) return false;
-        const start = parseDate(b.dateTime);
-        if (!start) return false;
-        const expectedEnd = parseDate(b.finishDateTime) || new Date(start.getTime() + 2 * 60 * 60 * 1000);
-        const graceEnd = new Date(expectedEnd.getTime() + 2 * 60 * 60 * 1000);
-        return graceEnd < new Date();
-      })
-      .slice(0, 4)
-      .forEach((b) => {
-        const bookingDate = parseDate(b.dateTime);
-        const dateLabel = bookingDate
-          ? bookingDate.toLocaleDateString('en-MY', { day: '2-digit', month: 'short', year: 'numeric' })
-          : 'Past booking';
-        list.push({
-          id: `self-drive-overdue-${b.id}`,
-          severity: 'high',
-          title: `Self-Drive not completed — ${b.destination || b.purpose || 'Booking'}`,
-          sub: `${dateLabel} · ${b.requesterName || 'Staff'} · Odometer submission pending`,
-        });
-      });
-
-    issueLogs
-      .filter((i) => i.status === 'Open' || i.status === 'In Progress')
-      .slice(0, 4)
-      .forEach((i) => {
-        const v = vehicles.find((x) => x.id === i.vehicleId);
-        list.push({
-          id: `issue-${i.id}`,
-          severity: i.priority === 'High' ? 'high' : i.priority === 'Medium' ? 'medium' : 'low',
-          title: i.issueTitle,
-          sub: `${v?.plateNumber || 'Vehicle'} · ${i.priority}`,
-        });
-      });
-
-    const soon = new Date();
-    soon.setDate(soon.getDate() + 14);
-    maintenanceIntervals
-      .filter((m) => m.nextDueDate && new Date(m.nextDueDate) <= soon)
-      .slice(0, 4)
-      .forEach((m) => {
-        const v = vehicles.find((x) => x.id === m.vehicleId);
-        const overdue = new Date(m.nextDueDate!) < new Date();
-        list.push({
-          id: `maint-${m.id}`,
+    maintenanceIntervals.forEach(interval => {
+      const vehicle = vehicles.find(item => item.id === interval.vehicleId);
+      const days = daysUntil(interval.nextDueDate);
+      const dueByDate = days !== null && days <= 30;
+      const dueByOdometer = !!interval.nextDueOdometer && !!vehicle?.currentOdometer &&
+        interval.nextDueOdometer - vehicle.currentOdometer <= 500;
+      if (dueByDate || dueByOdometer) {
+        const overdue = (days !== null && days < 0) ||
+          (!!interval.nextDueOdometer && !!vehicle?.currentOdometer && vehicle.currentOdometer >= interval.nextDueOdometer);
+        items.push({
+          id: `maintenance-${interval.id}`,
           severity: overdue ? 'high' : 'medium',
-          title: `${m.serviceName}${overdue ? ' (Overdue)' : ''}`,
-          sub: `${v?.plateNumber || 'Vehicle'} · due ${m.nextDueDate}`,
+          title: `${interval.serviceName} · ${vehicle?.name || 'Vehicle'}${overdue ? ' (Overdue)' : ''}`,
+          detail: [
+            days !== null ? `Due ${formatDate(interval.nextDueDate)}` : '',
+            interval.nextDueOdometer ? `Target ${interval.nextDueOdometer.toLocaleString()} km` : '',
+            vehicle?.currentOdometer ? `Current ${vehicle.currentOdometer.toLocaleString()} km` : '',
+          ].filter(Boolean).join(' · '),
+          href: '/maintenance',
         });
-      });
+      }
+    });
 
-    return list.slice(0, 8);
-  }, [bookings, issueLogs, maintenanceIntervals, vehicles]);
-
-  // ---------- Recent activity ----------
-  const recentActivity = useMemo(() => {
-    const items: { id: string; type: string; title: string; sub: string; time: string; icon: 'trip' | 'fuel' | 'issue' }[] = [];
-
-    odometerLogs.slice(0, 6).forEach((log) => {
-      const driver = users.find((u) => u.id === log.driverId)?.name || 'Driver';
-      const vehicle = vehicles.find((v) => v.id === log.vehicleId)?.name || 'Vehicle';
-      items.push({
-        id: `odo-${log.id}`,
-        type: 'Trip log',
-        title: `${driver} · ${vehicle}`,
-        sub: `${log.fromLocation || '?'} → ${log.toLocation || '?'} · +${log.distance || 0} km`,
-        time: log.date,
-        icon: 'trip',
+    vehicles.forEach(vehicle => {
+      const missing: string[] = [];
+      if (!vehicle.roadTaxExpiry) missing.push('Road tax');
+      if (!vehicle.insuranceExpiry) missing.push('Insurance');
+      if (!vehicle.puspakomExpiry) missing.push('PUSPAKOM');
+      if (!vehicle.permitExpiry) missing.push('Permit');
+      if (missing.length) {
+        items.push({
+          id: `documents-${vehicle.id}`,
+          severity: 'medium',
+          title: `Missing vehicle document dates · ${vehicle.name}`,
+          detail: `Please update: ${missing.join(', ')}`,
+          href: '/vehicles',
+        });
+      }
+      [
+        { label: 'Road tax', date: vehicle.roadTaxExpiry },
+        { label: 'Insurance', date: vehicle.insuranceExpiry },
+        { label: 'PUSPAKOM', date: vehicle.puspakomExpiry },
+        { label: 'Permit', date: vehicle.permitExpiry },
+      ].forEach(document => {
+        const days = daysUntil(document.date);
+        if (days !== null && days <= 30 && days >= 0) {
+          items.push({
+            id: `expiry-${vehicle.id}-${document.label}`,
+            severity: days <= 7 ? 'high' : 'medium',
+            title: `${document.label} expiring · ${vehicle.name}`,
+            detail: `Expires ${formatDate(document.date)} · ${days} day(s) remaining`,
+            href: '/vehicles',
+          });
+        } else if (days !== null && days < 0) {
+          items.push({
+            id: `expired-${vehicle.id}-${document.label}`,
+            severity: 'high',
+            title: `${document.label} expired · ${vehicle.name}`,
+            detail: `Expired ${formatDate(document.date)}`,
+            href: '/vehicles',
+          });
+        }
       });
     });
 
-    fuelLogs.slice(0, 4).forEach((log) => {
-      const driver = users.find((u) => u.id === log.driverId)?.name || 'Driver';
-      const vehicle = vehicles.find((v) => v.id === log.vehicleId)?.name || 'Vehicle';
-      items.push({
-        id: `fuel-${log.id}`,
-        type: 'Fuel',
-        title: `${driver} · ${vehicle}`,
-        sub: `${log.liters} L · RM ${log.cost.toFixed(2)}`,
-        time: log.date,
-        icon: 'fuel',
-      });
-    });
+    return items.sort((a, b) => (a.severity === b.severity ? a.title.localeCompare(b.title) : a.severity === 'high' ? -1 : 1)).slice(0, 10);
+  }, [bookings, driverSchedules, issueLogs, maintenanceIntervals, vehicles, todayKey]);
 
-    // Sort by date desc roughly
-    items.sort((a, b) => (b.time || '').localeCompare(a.time || ''));
-    return items.slice(0, 8);
-  }, [odometerLogs, fuelLogs, users, vehicles]);
+  const latestParking = useMemo(() => vehicles.map(vehicle => {
+    const log = odometerLogs
+      .filter(item => item.vehicleId === vehicle.id && item.parkingLocation?.trim())
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
+    return log ? { vehicle, location: log.parkingLocation!, date: log.date } : null;
+  }).filter((item): item is { vehicle: typeof vehicles[number]; location: string; date: string } => !!item), [vehicles, odometerLogs]);
 
-  const handleCreateBooking = () => {
-    const tid = activeTenant?.id || 'yck';
-    window.open(
-      `${window.location.origin}/?action=book&tenant_id=${encodeURIComponent(tid)}`,
-      '_blank'
-    );
-  };
+  const currentMonthFuel = fuelLogs.filter(log => dateOnlyKey(log.date).startsWith(monthKey));
+  const currentMonthMaintenance = maintenanceLogs.filter(log => dateOnlyKey(log.serviceDate).startsWith(monthKey));
+  const currentMonthFuelCost = currentMonthFuel.reduce((sum, log) => sum + (log.cost || 0), 0);
+  const currentMonthMaintenanceCost = currentMonthMaintenance.reduce((sum, log) => sum + (log.totalCost || 0), 0);
 
-  const severityStyles = {
-    high: 'bg-rose-50 border-rose-100 text-rose-800',
-    medium: 'bg-amber-50 border-amber-100 text-amber-800',
-    low: 'bg-slate-50 border-slate-100 text-slate-700',
-  };
+  const activity = useMemo(() => [
+    ...odometerLogs.map(log => ({
+      id: `odo-${log.id}`,
+      title: `${users.find(user => user.id === log.driverId)?.name || log.staffName || 'Staff'} · ${vehicles.find(vehicle => vehicle.id === log.vehicleId)?.name || 'Vehicle'}`,
+      detail: `${log.fromLocation || 'Trip log'} → ${log.toLocation || '—'} · ${(log.distance || 0).toLocaleString()} km`,
+      date: log.date,
+      kind: 'Trip',
+    })),
+    ...fuelLogs.map(log => ({
+      id: `fuel-${log.id}`,
+      title: `${users.find(user => user.id === log.driverId)?.name || 'Driver'} · ${vehicles.find(vehicle => vehicle.id === log.vehicleId)?.name || 'Vehicle'}`,
+      detail: `${log.liters.toLocaleString()} L · ${money(log.cost || 0)}`,
+      date: log.date,
+      kind: 'Fuel',
+    })),
+  ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 6), [odometerLogs, fuelLogs, users, vehicles]);
+
+  const tenantName = activeTenant?.companyName || activeTenant?.name || 'Fleet Operations';
+  const pendingCount = bookings.filter(booking => ['Pending', 'Conflict'].includes(booking.status)).length;
+  const completedToday = bookings.filter(booking => booking.status === 'Completed' && dateKeyFromDateTime(booking.dateTime) === todayKey).length;
+
+  const SectionHeading: React.FC<{ title: string; subtitle?: string; href?: string; linkLabel?: string }> = ({ title, subtitle, href, linkLabel = 'View all' }) => (
+    <div className="flex items-start justify-between gap-3 mb-4">
+      <div>
+        <h3 className="text-sm sm:text-base font-extrabold text-slate-900">{title}</h3>
+        {subtitle && <p className="text-xs text-slate-500 mt-1">{subtitle}</p>}
+      </div>
+      {href && <a href={href} className="text-xs font-bold text-indigo-700 hover:text-indigo-900 whitespace-nowrap">{linkLabel} <span aria-hidden="true">→</span></a>}
+    </div>
+  );
 
   return (
     <div className="w-full space-y-5 pb-8">
-      {/* ========== HEADER ========== */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-gray-100">
-        <div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight">
-            Dashboard
-          </h2>
-          <p className="text-xs sm:text-sm text-gray-500 font-medium mt-1">
-            Fleet overview · Fuel · Trips · Alerts
-          </p>
-        </div>
-        <button
-          onClick={handleCreateBooking}
-          className="flex items-center justify-center bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 px-4 rounded-xl shadow-md transition duration-200 cursor-pointer text-sm"
-        >
-          <PlusIcon className="h-5 w-5 mr-2" />
-          New Booking
-        </button>
-      </div>
-
-      {/* ========== CONFLICT BANNER ========== */}
-      {stats.conflicts > 0 && (
-        <div className="p-4 bg-rose-50 border-2 border-rose-100 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div className="flex items-start sm:items-center space-x-3">
-            <ExclamationIcon className="h-6 w-6 text-rose-600 flex-shrink-0" />
-            <div>
-              <p className="font-extrabold text-rose-900">
-                {stats.conflicts} booking(s) with CONFLICT status
-              </p>
-              <p className="text-xs text-rose-700 font-medium">
-                Check Calendar view to resolve driver/vehicle clashes.
-              </p>
-            </div>
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-indigo-600">{tenantName} · Admin Overview</p>
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 mt-1">Operations Control Centre</h2>
+            <p className="text-sm text-slate-500 mt-1">{now.toLocaleDateString('en-MY', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} · Your fleet at a glance</p>
           </div>
+          <a href={`/?action=book&tenant_id=${encodeURIComponent(activeTenant?.id || 'yck')}`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center justify-center gap-2 bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-sm px-4 py-3 rounded-xl shadow-sm">
+            <span className="text-lg leading-none">+</span> New Booking
+          </a>
         </div>
-      )}
+      </section>
 
-      {/* ========== KPI CARDS ========== */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4">
-        {/* Active Vehicles */}
-        <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-gray-100">
-          <div className="flex items-center justify-between mb-2">
-            <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
-              <TruckIcon className="h-5 w-5" />
-            </div>
+      <section className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+        {[
+          { label: "Today's bookings", value: todayBookings.length, note: `${completedToday} completed today`, icon: <CalendarIcon className="h-5 w-5" />, color: 'indigo' },
+          { label: 'Pending actions', value: alerts.length, note: pendingCount ? `${pendingCount} pending / conflict bookings` : 'No pending or conflict bookings', icon: <ExclamationIcon className="h-5 w-5" />, color: alerts.some(item => item.severity === 'high') ? 'rose' : 'emerald' },
+          { label: 'Vehicles available now', value: availableVehicles.length, note: `${vehicles.length} vehicles in fleet`, icon: <TruckIcon className="h-5 w-5" />, color: 'blue' },
+          { label: 'Drivers on duty', value: onDutyDriverIds.size, note: `${activeDrivers.length} active drivers registered`, icon: <UserGroupIcon className="h-5 w-5" />, color: 'violet' },
+        ].map((metric, index) => (
+          <div key={metric.label} className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm min-w-0">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${metric.color === 'rose' ? 'bg-rose-50 text-rose-600' : metric.color === 'emerald' ? 'bg-emerald-50 text-emerald-600' : metric.color === 'blue' ? 'bg-blue-50 text-blue-600' : metric.color === 'violet' ? 'bg-violet-50 text-violet-600' : 'bg-indigo-50 text-indigo-600'}`}>{metric.icon}</div>
+            <p className="text-[11px] sm:text-xs font-bold text-slate-500">{metric.label}</p>
+            <p className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 mt-1 tabular-nums">{metric.value}</p>
+            <p className="text-[10px] sm:text-[11px] text-slate-500 mt-1">{metric.note}</p>
           </div>
-          <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Active Vehicles</p>
-          <h4 className="text-xl sm:text-2xl font-extrabold text-gray-900 mt-0.5">
-            {stats.activeVehicles}
-            <span className="text-xs font-medium text-gray-400 ml-1">/ {stats.totalVehicles}</span>
-          </h4>
-          <p className="text-[11px] text-gray-500 mt-1 font-medium">{stats.utilization}% utilisation</p>
+        ))}
+      </section>
+
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-slate-100">
+          <SectionHeading title="Action required" subtitle="Items that need an administrator's attention, prioritised by urgency." href="/bookings" linkLabel="Open operations" />
         </div>
-
-        {/* Ongoing Trips */}
-        <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-gray-100">
-          <div className="flex items-center justify-between mb-2">
-            <div className="p-2 bg-blue-50 text-blue-600 rounded-xl">
-              <ClockIcon className="h-5 w-5" />
+        <div className="p-3 sm:p-4">
+          {alerts.length === 0 ? (
+            <div className="flex items-center gap-3 rounded-xl bg-emerald-50 border border-emerald-100 p-4">
+              <CheckCircleIcon className="h-6 w-6 text-emerald-600 shrink-0" />
+              <div><p className="text-sm font-bold text-emerald-900">No urgent items detected</p><p className="text-xs text-emerald-700 mt-0.5">Keep an eye on new bookings, roster changes and vehicle records.</p></div>
             </div>
-          </div>
-          <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Ongoing Trips</p>
-          <h4 className="text-xl sm:text-2xl font-extrabold text-gray-900 mt-0.5">{stats.active}</h4>
-          {stats.delayed > 0 ? (
-            <p className="text-[11px] text-rose-600 mt-1 font-semibold">{stats.delayed} delayed</p>
           ) : (
-            <p className="text-[11px] text-gray-500 mt-1 font-medium">On track</p>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+              {alerts.map(alert => (
+                <a key={alert.id} href={alert.href} className={`flex items-start gap-3 rounded-xl border p-3.5 transition hover:shadow-sm ${alert.severity === 'high' ? 'border-rose-200 bg-rose-50/70 hover:bg-rose-50' : 'border-amber-200 bg-amber-50/70 hover:bg-amber-50'}`}>
+                  <ExclamationIcon className={`h-5 w-5 shrink-0 mt-0.5 ${alert.severity === 'high' ? 'text-rose-600' : 'text-amber-600'}`} />
+                  <span className="min-w-0 flex-1"><span className="block text-xs font-extrabold text-slate-900">{alert.title}</span><span className="block text-[11px] text-slate-600 mt-1 leading-relaxed">{alert.detail}</span></span>
+                  <span className="text-slate-400 text-sm">↗</span>
+                </a>
+              ))}
+            </div>
           )}
         </div>
+      </section>
 
-        {/* Fuel Today */}
-        <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-gray-100">
-          <div className="flex items-center justify-between mb-2">
-            <div className="p-2 bg-emerald-50 text-emerald-600 rounded-xl">
-              <FuelIcon className="h-5 w-5" />
-            </div>
+      <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
+        <section className="xl:col-span-3 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-100">
+            <SectionHeading title="Today's operations" subtitle="Upcoming trips and their current assignment status." href="/calendar" linkLabel="Open calendar" />
           </div>
-          <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Fuel Today</p>
-          <h4 className="text-xl sm:text-2xl font-extrabold text-gray-900 mt-0.5">
-            {stats.fuelTodayL.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-            <span className="text-xs font-medium text-gray-400 ml-1">L</span>
-          </h4>
-          <p
-            className={`text-[11px] mt-1 font-semibold ${
-              stats.fuelTrendPct > 0 ? 'text-rose-600' : stats.fuelTrendPct < 0 ? 'text-emerald-600' : 'text-gray-500'
-            }`}
-          >
-            {stats.fuelTrendPct > 0 ? '↑' : stats.fuelTrendPct < 0 ? '↓' : '–'}{' '}
-            {Math.abs(stats.fuelTrendPct).toFixed(0)}% vs yesterday
-          </p>
-        </div>
+          <div className="divide-y divide-slate-100">
+            {todayBookings.length === 0 ? (
+              <div className="p-8 text-center"><CalendarIcon className="h-8 w-8 text-slate-300 mx-auto mb-2" /><p className="text-sm font-bold text-slate-700">No outstanding trips today</p><p className="text-xs text-slate-500 mt-1">Completed bookings are kept out of this live operations list.</p></div>
+            ) : todayBookings.map(booking => {
+              const driver = users.find(user => user.id === booking.driverId);
+              const vehicle = vehicles.find(item => item.id === booking.vehicleId);
+              const statusClass = booking.status === 'Conflict' ? 'bg-rose-100 text-rose-700' : booking.status === 'Pending' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-50 text-indigo-700';
+              return (
+                <a key={booking.id} href="/bookings" className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 p-4 hover:bg-slate-50 transition">
+                  <div className="sm:w-20 shrink-0"><p className="text-sm font-extrabold text-slate-900">{formatTime(booking.dateTime)}</p><p className="text-[10px] text-slate-400">{booking.finishDateTime ? formatTime(booking.finishDateTime) : 'End time —'}</p></div>
+                  <div className="min-w-0 flex-1"><p className="text-xs font-extrabold text-slate-900 truncate">{booking.destination || booking.purpose || 'Trip booking'}</p><p className="text-[11px] text-slate-500 mt-1 truncate">{booking.requesterName} · {booking.serviceType}</p></div>
+                  <div className="sm:w-36"><p className="text-[11px] font-semibold text-slate-700 truncate">{driver?.name || (booking.serviceType === 'Self-Drive' ? 'Self-drive' : 'Driver not assigned')}</p><p className="text-[10px] text-slate-500 truncate">{vehicle?.name || 'Vehicle not assigned'}</p></div>
+                  <span className={`self-start sm:self-center text-[10px] font-extrabold px-2.5 py-1 rounded-full ${statusClass}`}>{booking.status}</span>
+                </a>
+              );
+            })}
+          </div>
+        </section>
 
-        {/* Fuel Cost Today */}
-        <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-gray-100">
-          <div className="flex items-center justify-between mb-2">
-            <div className="p-2 bg-amber-50 text-amber-600 rounded-xl">
-              <GaugeIcon className="h-5 w-5" />
-            </div>
+        <section className="xl:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-100"><SectionHeading title="Upcoming bookings" subtitle="Next 7 days of confirmed and pending demand." href="/bookings" /></div>
+          <div className="p-4 space-y-3">
+            {upcomingBookings.slice(0, 6).length === 0 ? <p className="text-xs text-slate-500 text-center py-8">No upcoming bookings.</p> : upcomingBookings.slice(0, 6).map(booking => (
+              <a key={booking.id} href="/bookings" className="flex items-start gap-3 group">
+                <div className="w-11 shrink-0 rounded-lg bg-indigo-50 text-indigo-700 text-center py-1.5"><p className="text-[9px] font-bold uppercase">{new Date(booking.dateTime).toLocaleDateString('en-MY', { month: 'short' })}</p><p className="text-sm font-extrabold">{new Date(booking.dateTime).getDate()}</p></div>
+                <div className="min-w-0 flex-1"><p className="text-xs font-bold text-slate-800 truncate group-hover:text-indigo-700">{booking.destination || booking.purpose}</p><p className="text-[10px] text-slate-500 mt-0.5">{formatTime(booking.dateTime)} · {booking.requesterName}</p></div>
+                <span className="text-[9px] font-bold text-slate-500">{booking.status}</span>
+              </a>
+            ))}
           </div>
-          <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Fuel Cost Today</p>
-          <h4 className="text-xl sm:text-2xl font-extrabold text-gray-900 mt-0.5">
-            RM {stats.fuelTodayCost.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-          </h4>
-          <p className="text-[11px] text-gray-500 mt-1 font-medium">
-            Total: RM {stats.totalFuelCost.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-          </p>
-        </div>
-
-        {/* Needs Attention */}
-        <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-gray-100">
-          <div className="flex items-center justify-between mb-2">
-            <div className="p-2 bg-rose-50 text-rose-600 rounded-xl">
-              <ExclamationIcon className="h-5 w-5" />
-            </div>
-          </div>
-          <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Needs Attention</p>
-          <h4 className="text-xl sm:text-2xl font-extrabold text-gray-900 mt-0.5">{stats.needsAttention}</h4>
-          <p className="text-[11px] text-gray-500 mt-1 font-medium">
-            {stats.maintDue} maint · {stats.openIssues} issues
-          </p>
-        </div>
-
-        {/* Completed Trips */}
-        <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-gray-100">
-          <div className="flex items-center justify-between mb-2">
-            <div className="p-2 bg-slate-100 text-slate-600 rounded-xl">
-              <CheckCircleIcon className="h-5 w-5" />
-            </div>
-          </div>
-          <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Completed Trips</p>
-          <h4 className="text-xl sm:text-2xl font-extrabold text-gray-900 mt-0.5">{stats.completed}</h4>
-          <p className="text-[11px] text-gray-500 mt-1 font-medium">
-            {stats.totalMileage.toLocaleString()} km total
-          </p>
-        </div>
+        </section>
       </div>
 
-      {/* ========== MAIN CHARTS ROW ========== */}
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 sm:gap-5">
-        {/* Trend Chart - 60% */}
-        <div className="lg:col-span-3 bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gray-50/40">
-            <div className="flex items-center">
-              <ChartBarIcon className="h-5 w-5 mr-2 text-indigo-600" />
-              <h3 className="font-extrabold text-gray-800 text-sm sm:text-base">
-                Fuel & Trip Trend
-              </h3>
-            </div>
-            <div className="flex rounded-lg border border-gray-200 overflow-hidden text-xs font-bold">
-              <button
-                onClick={() => setTrendRange('7d')}
-                className={`px-3 py-1.5 ${
-                  trendRange === '7d' ? 'bg-indigo-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'
-                }`}
-              >
-                7 Days
-              </button>
-              <button
-                onClick={() => setTrendRange('30d')}
-                className={`px-3 py-1.5 ${
-                  trendRange === '30d' ? 'bg-indigo-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'
-                }`}
-              >
-                30 Days
-              </button>
-            </div>
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-100"><SectionHeading title="Fleet availability" subtitle="Operational vehicles, excluding vehicles currently assigned or grounded." href="/vehicles" /></div>
+          <div className="p-4 space-y-3">
+            {vehicles.map(vehicle => {
+              const grounded = issueLogs.some(issue => issue.vehicleId === vehicle.id && issue.isVehicleOutOfService && issue.status !== 'Resolved');
+              const inUse = currentlyUsedVehicleIds.has(vehicle.id);
+              const status = grounded ? 'Out of service' : vehicle.vehicleStatus === 'Under Maintenance' ? 'Maintenance' : vehicle.vehicleStatus === 'Inactive' || vehicle.vehicleStatus === 'Sold' ? vehicle.vehicleStatus : inUse ? 'In use' : 'Available';
+              const statusClass = status === 'Available' ? 'bg-emerald-50 text-emerald-700' : status === 'Out of service' || status === 'Inactive' || status === 'Sold' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-800';
+              return <div key={vehicle.id} className="flex items-center justify-between gap-3 border-b border-slate-100 last:border-0 pb-3 last:pb-0"><div className="min-w-0"><p className="text-xs font-extrabold text-slate-900">{vehicle.name} <span className="font-medium text-slate-400">· {vehicle.plateNumber}</span></p><p className="text-[10px] text-slate-500 mt-0.5">{vehicle.currentOdometer ? `${vehicle.currentOdometer.toLocaleString()} km` : 'Odometer not recorded'}</p></div><span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full whitespace-nowrap ${statusClass}`}>{status}</span></div>;
+            })}
           </div>
+        </section>
 
-          <div className="p-4 sm:p-5">
-            {/* Simple dual bar chart */}
-            <div className="flex items-end gap-1 sm:gap-1.5 h-44 sm:h-52">
-              {trendData.map((p, idx) => (
-                <div key={idx} className="flex-1 flex flex-col items-center gap-1 h-full justify-end group">
-                  <div className="w-full flex items-end justify-center gap-0.5 h-[85%]">
-                    <div
-                      className="w-[45%] bg-emerald-400/90 rounded-t-sm transition-all group-hover:bg-emerald-500"
-                      style={{ height: `${(p.fuelL / maxFuel) * 100}%`, minHeight: p.fuelL > 0 ? 4 : 0 }}
-                      title={`${p.fuelL.toFixed(0)} L`}
-                    />
-                    <div
-                      className="w-[45%] bg-indigo-400/90 rounded-t-sm transition-all group-hover:bg-indigo-500"
-                      style={{ height: `${(p.trips / maxTrips) * 100}%`, minHeight: p.trips > 0 ? 4 : 0 }}
-                      title={`${p.trips} trips`}
-                    />
-                  </div>
-                  <span className="text-[9px] sm:text-[10px] text-gray-400 font-semibold truncate w-full text-center">
-                    {p.label}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <div className="flex items-center justify-center gap-5 mt-3 text-[11px] font-semibold text-gray-500">
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-400" /> Fuel (L)
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-indigo-400" /> Completed Trips
-              </span>
-            </div>
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-100"><SectionHeading title="Last known parking" subtitle="Most recent parking location reported in an odometer log." href="/reports" linkLabel="View logs" /></div>
+          <div className="p-4 space-y-3">
+            {latestParking.length === 0 ? <p className="text-xs text-slate-500 text-center py-8">No parking locations have been reported yet.</p> : latestParking.map(item => (
+              <div key={item.vehicle.id} className="flex items-start gap-3 border-b border-slate-100 last:border-0 pb-3 last:pb-0">
+                <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600"><TruckIcon className="h-4 w-4" /></div>
+                <div className="min-w-0 flex-1"><p className="text-xs font-extrabold text-slate-900">{item.vehicle.name}</p><p className="text-xs font-semibold text-indigo-700 mt-0.5">{item.location}</p><p className="text-[10px] text-slate-400 mt-0.5">Updated {formatDate(item.date)}</p></div>
+              </div>
+            ))}
           </div>
-        </div>
-
-        {/* Top Vehicles - 40% */}
-        <div className="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-gray-50/40">
-            <div className="flex items-center">
-              <TruckIcon className="h-5 w-5 mr-2 text-indigo-600" />
-              <h3 className="font-extrabold text-gray-800 text-sm">Top Vehicles</h3>
-            </div>
-            <select
-              value={topMetric}
-              onChange={(e) => setTopMetric(e.target.value as any)}
-              className="text-xs font-bold border border-gray-200 rounded-lg px-2 py-1.5 bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="fuel">By Fuel (L)</option>
-              <option value="trips">By Trips</option>
-              <option value="mileage">By Mileage</option>
-            </select>
-          </div>
-
-          <div className="p-4 sm:p-5 space-y-3">
-            {topVehicles.length === 0 ? (
-              <p className="text-center text-gray-400 text-xs font-semibold py-8">No vehicle data yet</p>
-            ) : (
-              topVehicles.map((v, i) => {
-                const val =
-                  topMetric === 'fuel' ? v.fuelL : topMetric === 'trips' ? v.trips : v.mileage;
-                const unit = topMetric === 'fuel' ? 'L' : topMetric === 'trips' ? '' : 'km';
-                return (
-                  <div key={v.id} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-gray-800 truncate max-w-[60%]">
-                        <span className="text-gray-400 mr-1.5">{i + 1}.</span>
-                        {v.plate}
-                      </span>
-                      <span className="font-extrabold text-indigo-600">
-                        {val.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                        {unit && <span className="text-gray-400 font-medium ml-0.5">{unit}</span>}
-                      </span>
-                    </div>
-                    <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-indigo-500 rounded-full transition-all"
-                        style={{ width: `${(val / maxTopValue) * 100}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
+        </section>
       </div>
 
-      {/* ========== BOTTOM SECTION ========== */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
-        {/* Fleet Status Donut */}
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-          <div className="p-4 border-b border-gray-100 flex items-center bg-gray-50/40">
-            <TruckIcon className="h-5 w-5 mr-2 text-indigo-600" />
-            <h3 className="font-extrabold text-gray-800 text-sm">Fleet Status</h3>
-          </div>
-          <div className="p-5 flex flex-col items-center">
-            <div className="relative w-36 h-36">
-              <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
-                {donutSegments.map((seg, i) => (
-                  <circle
-                    key={i}
-                    cx="50"
-                    cy="50"
-                    r="40"
-                    fill="none"
-                    stroke={seg.color}
-                    strokeWidth="12"
-                    strokeDasharray={`${seg.dash} ${seg.circumference}`}
-                    strokeDashoffset={seg.offset}
-                    strokeLinecap="butt"
-                  />
-                ))}
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span className="text-2xl font-extrabold text-gray-900">{stats.totalVehicles}</span>
-                <span className="text-[10px] font-bold text-gray-400 uppercase">Vehicles</span>
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        <section className="xl:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-100"><SectionHeading title="Recent activity" subtitle="Latest trip and fuel records submitted by the team." href="/reports" /></div>
+          <div className="divide-y divide-slate-100">
+            {activity.length === 0 ? <p className="text-xs text-slate-500 text-center py-8">No recent activity recorded.</p> : activity.map(item => (
+              <div key={item.id} className="flex items-center gap-3 p-3.5">
+                <div className={`p-2 rounded-lg ${item.kind === 'Fuel' ? 'bg-amber-50 text-amber-600' : 'bg-indigo-50 text-indigo-600'}`}>{item.kind === 'Fuel' ? <FuelIcon className="h-4 w-4" /> : <RouteIcon className="h-4 w-4" />}</div>
+                <div className="min-w-0 flex-1"><p className="text-xs font-bold text-slate-800 truncate">{item.title}</p><p className="text-[10px] text-slate-500 mt-0.5 truncate">{item.detail}</p></div>
+                <span className="text-[10px] text-slate-400 whitespace-nowrap">{formatDate(item.date)}</span>
               </div>
-            </div>
-            <div className="mt-4 w-full space-y-2">
-              {fleetStatus.map((s) => (
-                <div key={s.label} className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-2 font-semibold text-gray-600">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: s.color }} />
-                    {s.label}
-                  </span>
-                  <span className="font-extrabold text-gray-800">{s.value}</span>
-                </div>
-              ))}
-            </div>
+            ))}
           </div>
-        </div>
+        </section>
 
-        {/* Alerts */}
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden flex flex-col">
-          <div className="p-4 border-b border-gray-100 flex items-center justify-between bg-gray-50/40">
-            <div className="flex items-center">
-              <ExclamationIcon className="h-5 w-5 mr-2 text-rose-500" />
-              <h3 className="font-extrabold text-gray-800 text-sm">Needs Attention</h3>
-            </div>
-            {alerts.length > 0 && (
-              <span className="text-[10px] font-extrabold bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full">
-                {alerts.length}
-              </span>
-            )}
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-100"><SectionHeading title="This month's operating cost" subtitle={now.toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })} href="/reports" linkLabel="View reports" /></div>
+          <div className="p-4 space-y-4">
+            <div className="flex items-center gap-3"><div className="p-2 rounded-xl bg-amber-50 text-amber-600"><FuelIcon className="h-5 w-5" /></div><div className="min-w-0 flex-1"><p className="text-[11px] text-slate-500 font-semibold">Fuel</p><p className="text-lg font-extrabold text-slate-900">{money(currentMonthFuelCost)}</p><p className="text-[10px] text-slate-400">{currentMonthFuel.length} fuel entries</p></div></div>
+            <div className="flex items-center gap-3"><div className="p-2 rounded-xl bg-indigo-50 text-indigo-600"><WrenchScrewdriverIcon className="h-5 w-5" /></div><div className="min-w-0 flex-1"><p className="text-[11px] text-slate-500 font-semibold">Maintenance</p><p className="text-lg font-extrabold text-slate-900">{money(currentMonthMaintenanceCost)}</p><p className="text-[10px] text-slate-400">{currentMonthMaintenance.length} service records</p></div></div>
+            <div className="border-t border-slate-100 pt-3 flex items-center justify-between"><span className="text-xs font-bold text-slate-600">Total recorded</span><span className="text-base font-extrabold text-slate-900">{money(currentMonthFuelCost + currentMonthMaintenanceCost)}</span></div>
           </div>
-          <div className="p-3 flex-grow overflow-y-auto max-h-[320px] space-y-2">
-            {alerts.length === 0 ? (
-              <div className="text-center py-10 text-gray-400 text-xs font-semibold">
-                <CheckCircleIcon className="h-8 w-8 mx-auto mb-2 text-emerald-400" />
-                All clear — no urgent items
-              </div>
-            ) : (
-              alerts.map((a) => (
-                <div
-                  key={a.id}
-                  className={`p-3 rounded-xl border text-xs ${severityStyles[a.severity]}`}
-                >
-                  <p className="font-bold leading-snug">{a.title}</p>
-                  <p className="mt-0.5 opacity-80 font-medium">{a.sub}</p>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Recent Activity */}
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden flex flex-col">
-          <div className="p-4 border-b border-gray-100 flex items-center bg-gray-50/40">
-            <RouteIcon className="h-5 w-5 mr-2 text-indigo-600" />
-            <h3 className="font-extrabold text-gray-800 text-sm">Recent Activity</h3>
-          </div>
-          <div className="p-3 flex-grow overflow-y-auto max-h-[320px] space-y-2">
-            {recentActivity.length === 0 ? (
-              <div className="text-center py-10 text-gray-400 text-xs font-semibold">
-                No recent activity yet
-              </div>
-            ) : (
-              recentActivity.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-3 rounded-xl border border-gray-100 bg-gray-50/50 flex items-start gap-3 text-xs"
-                >
-                  <div
-                    className={`p-1.5 rounded-lg flex-shrink-0 ${
-                      item.icon === 'fuel'
-                        ? 'bg-amber-100 text-amber-600'
-                        : item.icon === 'issue'
-                        ? 'bg-rose-100 text-rose-600'
-                        : 'bg-indigo-100 text-indigo-600'
-                    }`}
-                  >
-                    {item.icon === 'fuel' ? (
-                      <FuelIcon className="h-3.5 w-3.5" />
-                    ) : (
-                      <RouteIcon className="h-3.5 w-3.5" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="font-bold text-gray-800 truncate">{item.title}</p>
-                    <p className="text-gray-500 font-medium mt-0.5 truncate">{item.sub}</p>
-                    <p className="text-[10px] text-gray-400 mt-0.5 font-medium">{item.time}</p>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+        </section>
       </div>
     </div>
   );
